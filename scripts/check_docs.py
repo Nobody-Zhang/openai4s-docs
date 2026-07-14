@@ -42,9 +42,12 @@ PUBLISHED_PAGES = (
     "jupyter.md",
 )
 
-EXCLUDED_INTERNAL_RECORDS = (
+SOURCE_ONLY_HISTORICAL_RECORDS = (
     "backend-refactor-architecture.md",
     "package-architecture.md",
+)
+
+EXCLUDED_INTERNAL_ROADMAPS = (
     "plan-corecoder-refactor.md",
     "refactor-plan.md",
 )
@@ -146,7 +149,13 @@ def main() -> int:
                     f"{tuple(map(len, zh_structure[:2])) + (zh_structure[2],)})"
                 )
 
-    for relative in EXCLUDED_INTERNAL_RECORDS:
+    for relative in SOURCE_ONLY_HISTORICAL_RECORDS:
+        if (DOCS / relative).exists():
+            errors.append(
+                f"source-only historical record must not be a canonical page: {relative}"
+            )
+
+    for relative in EXCLUDED_INTERNAL_ROADMAPS:
         if (DOCS / relative).exists():
             errors.append(f"internal roadmap must not exist in public repo: {relative}")
 
