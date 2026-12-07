@@ -4,28 +4,41 @@ description: Implemented browser workbench behavior and its explicit runtime lim
 outline: deep
 status: current
 audience: [contributors, operators, users]
-verified_commit: a92e736
-last_verified: 2026-07-14
+verified_commit: d12ab264e
+last_verified: 2026-12-07
 owner: OpenAI4S maintainers
 ---
 
 # The web app
 
-> Verified against repository revision `a92e736` on 2026-07-14.
+> Verified against repository revision `d12ab264e` on 2026-12-07.
 
 `openai4s serve` starts a pure-stdlib scientific workbench at
-`http://127.0.0.1:8760/`: `http.server`, a hand-rolled WebSocket, and static
-HTML/CSS/JavaScript served from the working tree in a source checkout, or from
-package-local static assets in an installed wheel.
+`http://127.0.0.1:8760/`: `http.server`, a hand-rolled WebSocket, and the
+committed Vite workbench in `openai4s/server/webui/dist/`, which installed
+wheels ship as package data. Its source lives in `frontend/` (Preact,
+`@preact/signals`, TypeScript); `npm run build` writes `dist/`, and the built
+tree is committed with the source. `OPENAI4S_WEBUI=legacy` serves the frozen
+`webui/index.html` + `app.js` instead. The daemon requires its access token on
+every bind; `openai4s url` prints a sign-in link.
 
 ## Available now
 
 - **Projects and sessions** — folder/date grouping, deep links, session search,
   command palette, rename/delete, and background turns that survive a closed
   tab.
+- **Local project folders** — a project can be bound to an existing directory
+  (New project / Project settings → Local folder → Browse), and **Project
+  files** browses it and previews text files. The agent can list, search, and
+  read the folder and import individual data files into its session workspace;
+  the folder tools are read-only. Binding does not upload or preload the
+  folder. This works on a local, single-user daemon only; folders must lie in
+  the home directory, the temporary directory, a mounted volume, or a root
+  listed in `OPENAI4S_PROJECT_ROOTS` (see [Configuration](configuration.md)).
 - **Live turns** — prose, semantic steps, permission pauses, plans, Cell output,
   and artifacts stream over WebSocket. Reopening an in-flight session replays
-  the bounded current-turn buffer; completed history reloads over REST.
+  the bounded current-turn buffer from its last sequence number; completed
+  history, or a replay gap, reloads over REST.
 - **Versioned artifacts** — file writes create append-oriented version records,
   and the server attempts to bind each one to an immutable snapshot. A version
   is restore-grade immutable only when that copy/binding succeeded. Versions
@@ -34,16 +47,25 @@ package-local static assets in an installed wheel.
   images, CSV/TSV tables, Markdown/text, HTML/PDF previews, and 3D molecular
   structures through vendored 3Dmol. Restore verifies a trusted immutable
   snapshot and appends a fresh version plus source→restored lineage; it never
-  moves the Artifact head back onto an old row.
+  moves the Artifact head back onto an old row. Completion links name the exact
+  version the turn produced (`/api/v1/artifacts/versions/{version_id}`); that
+  route serves only verified snapshot bytes, so a version without a snapshot
+  reads as unavailable instead of showing the live file.
+- **Interactive HTML previews on loopback** — the workbench requests a signed,
+  expiring grant and runs a report on the other loopback hostname at the
+  daemon's port. Unsupported deployments and refused grants fall back to the
+  static, script-free preview. Grants are temporary bearer URLs; see
+  [Security](security.md).
 - **Read-only Notebook by default** — stable Cell IDs project Python/R source,
   stdout/stderr, errors, figures, files, and retry revisions. Failed older
   revisions remain collapsed and read-only; a running Cell is updated in place.
   While the model writes a Python/R fence, one transient draft block is updated
   in place and is replaced by the immutable Cell only when execution starts.
-- **Explicit developer REPL** — `OPENAI4S_NOTEBOOK_REPL=1` enables multiline
-  Python/R input. Shift+Enter appends a new Cell; it never edits an executed
-  Cell. User Cells and Agent turns share the same per-session FIFO execution
-  coordinator.
+- **Manual cells (REPL), opt-in** — Settings → General → Notebook manual cells
+  (off by default; admin-only in team mode; `OPENAI4S_NOTEBOOK_REPL=1` forces
+  it on) enables multiline Python/R input. Shift+Enter appends a new Cell; it
+  never edits an executed Cell. User Cells and Agent turns share the same
+  per-session FIFO execution coordinator.
 - **Exact ownership and cancellation** — runtime events expose the active
   execution owner and queue positions. Cancel/interrupt requests send the exact
   `execution_id` plus `owner.kind` and `owner.id`. The Notebook Stop control
@@ -55,10 +77,9 @@ package-local static assets in an installed wheel.
   and finalization, plus a Recovery card with restore/retry/fresh-restart action
   availability and a Branch panel with checkpoint fork/activate/revert/undo
   controls. Branch activation is an explicit FIFO lifecycle mutation: it stops
-  the old runtime and atomically selects the checkpoint's structured side-state.
-  Workspace materialization remains file-by-file, and runtime recovery reports
-  `Active`, `Partial`, or `Failed` instead of pretending that arbitrary memory
-  survived. Context, child-agent, and Sandbox containers remain separate. Permission
+  the old runtime, atomically publishes the selected checkpoint side-state, and
+  reports `Active`, `Partial`, or `Failed` recovery instead of pretending that
+  arbitrary memory survived. Context, child-agent, and Sandbox containers remain separate. Permission
   waits still use their existing interactive prompt rather than a persisted
   Timeline card. The frontend starts
   from the latest 500 actions, can explicitly load earlier 500-action pages,
@@ -74,10 +95,22 @@ package-local static assets in an installed wheel.
   permissions/capabilities, and always opens `Ended · view only` in a durable
   quarantine. Conversation, Notebook and files remain readable, while every
   live mutation returns 423 until the user explicitly confirms `Restart fresh`;
-  package code, hooks and Kernel generations are never replayed.
-- **Customize and research UX** — model profiles, Skills/Specialists,
-  connectors, compute, network, memory, permission rules, plan/explore modes,
-  voice dictation, uploads/paste/drag-drop, annotations, and bilingual 中文/EN.
+  package code, hooks and Kernel generations are never replayed. Each export
+  also carries optional `runtime/*.json` diagnostics, which
+  `openai4s inspect-package` prints without a daemon.
+- **Customize and research UX** — model profiles (with a per-session model
+  selector in the composer), Skills/Specialists, connectors (catalog,
+  enable/disable, probe, and a launch-configuration editor that keeps secrets),
+  compute, network, memory, permission rules, plan/explore modes, voice
+  dictation, uploads/paste/drag-drop, annotations, and bilingual 中文/EN.
+- **Read-only Auto Mode status** — the composer's session options menu shows
+  Auto Mode availability, the saved selection, and the actual run on the active
+  branch, plus an Audit view. It only reads the Auto Mode routes and offers no
+  editor; a saved `autonomous` selection never reads as running or Verified.
+- **Web sharing (off by default)** — the session menu can publish a read-only
+  snapshot through a relay you run, without binding a public port. The
+  recipient can view it, download a portable bundle, and import it into their
+  own install, where it opens quarantined like any imported package.
 
 ## Notebook lifecycle and truthfulness
 
@@ -101,26 +134,29 @@ product affordances remain intentionally partial:
 |---|---|
 | Action Ledger and safe Timeline projection | Backend, redacted max-500 latest/older/newer REST windows, UI cards, and an explicit “load earlier actions” control are implemented. Completed recent history reloads from REST; there is no separate durable per-action WS backlog. |
 | Durable approval after daemon restart | Pending cards reload directly from SQLite without starting a kernel/runtime. A live decision resumes its exact blocked call; a post-restart approval never replays stored arguments, records the old action as unexecuted, and exposes an explicit “Continue and replan” control. Restart-only `once` grants are exact and expire after 15 minutes. |
-| Checkpoint / branch / revert preview | Content-addressed snapshots and public checkpoint/fork/activate/preview/apply/undo routes are implemented. Durable Cells and user messages best-effort capture exact cursor checkpoints; only records with a proven mapping advertise Fork, while old history returns 409. The UI exposes Cell Fork and collapses internal checkpoints. Activation restores workspace, Artifact heads, environment, capability/permission state and the checkpoint's full plan/review/memory snapshot, then rebuilds a branch-bound runtime. Legacy checkpoints without that sidecar report `Partial` and preserve live structured state. Revert/Undo project provider history, chat and Notebook from the same append-only cursors. |
-| Recovery Journal and verified recovery pipeline | Status/actions and `restore`/`retry`/`restart_fresh` mutations are implemented for the active branch. Candidate workers publish only after bootstrap, CAS/Artifact validation, replay-safety and state validation. Bootstrap v2 captures the actual worker's complete package set, locale, interpreter prefix and SDK/provenance/Host protocol versions; exact loaded Skill sidecar bytes/hashes never leak into ordinary Cell output. Arbitrary historical namespaces without a verified recipe still end Partial. |
+| Checkpoint / branch / revert preview | Content-addressed snapshots and public checkpoint/fork/activate/preview/apply/undo routes are implemented. Durable Cells and user messages best-effort capture exact cursor checkpoints; only records with a proven mapping advertise Fork, while old history returns 409. The UI exposes Cell Fork and, on a stored user message that carries an exact cursor checkpoint, a branch-from-this-question control; the new branch stays view-only and is not activated. Internal checkpoints stay collapsed. Activation restores workspace, Artifact heads, environment, capability/permission state and the checkpoint's full plan/review/memory snapshot, then rebuilds a branch-bound runtime. Legacy checkpoints without that sidecar report `Partial` and preserve live structured state. Revert/Undo project provider history, chat and Notebook from the same append-only cursors. |
+| Recovery Journal and verified recovery pipeline | Status/actions and `restore`/`retry`/`restart_fresh` mutations are implemented for the active branch. Candidate workers publish only after bootstrap, CAS/Artifact validation, replay-safety and state validation. Bootstrap v2 captures the actual worker's complete package set, locale, interpreter prefix and SDK/provenance/Host protocol versions. Skill-load diagnostics never leak into ordinary Cell output, but because they share the untrusted Cell interpreter they cannot authorize durable sidecar replay; observing one marks that generation unrecoverable. Arbitrary historical namespaces without a verified recipe still end Partial. |
 | Python/R `.ipynb` export | Deterministic language export/ZIP route and a stable bundle ZIP download in the Notebook header and provenance execution view are implemented. Separate Python/R single-notebook selectors remain API-only. |
 | Standalone Jupyter adapter | Optional `openai4s-python` / `openai4s-r` KernelSpecs and a lazy `ipykernel` wire bridge are available outside the daemon. They use independent namespaces and do not attach to Web-session Host RPC, artifacts, ledger, queue, or recovery. |
 | Scientific renderer registry | Safe catalog and version-bound descriptor routes are implemented and drive dedicated 2D chemistry, genome, sequence/MSA, and LaTeX UI components. Descriptors stay bound to immutable Artifact versions and provenance. |
 | Variable Inspector | Manual Python/R namespace refresh is implemented through a dedicated idle-only protocol request. It never starts a worker, never runs a Cell, avoids custom repr/active bindings/promises, and fails closed while Busy/Restoring/Ended. Fingerprints are bounded samples, not namespace snapshots. |
-| Local model discovery | Customize → Models scans a fixed literal-loopback catalogue with proxies and redirects disabled. Results are suggestions only; a user must explicitly add a profile. Unknown local model capabilities stay conservative until explicitly configured. |
+| Local model discovery | Settings → Models scans a fixed literal-loopback catalogue with proxies and redirects disabled. Results are suggestions only; a user must explicitly add a profile. Unknown local model capabilities stay conservative until explicitly configured. |
 | Context composition / security panels | Safe session-specific REST projections and frontend containers are implemented. Sandbox status aggregates the Python/R workers that actually started and takes the weaker claim when they differ; it remains `not_started` only until neither language has run a self-test. |
 | Delegation durability and policy | A session-wide persisted tree owns the spawn budget, child progress/results, cancellation propagation, and turn-boundary steering inbox. Child model/steps/permission/capability restrictions are enforced at both native-tool catalog and Host RPC boundaries and may not widen their parent's ceiling. Daemon restart preserves the tree but truthfully marks unfinished children `stopped: daemon_restart`; it does not claim process continuation. |
-| Session export/import | Deterministic hashed packages and the dashboard/session-menu UI are implemented. Packages preserve branch-owned conversation, complete canonical provider groups, Revert projection metadata, Notebook/Artifact/lineage state, evidence-review history and checkpoint plan/review/memory snapshots. Import rejects traversal, duplicate/symlink entries, tampering, compression/size/secret violations, never overwrites an existing session, never starts a Kernel, and remains durably quarantined until a confirmed fresh restart. |
+| Session export/import | Deterministic hashed packages and the dashboard/session-menu UI are implemented. Packages preserve branch-owned conversation, complete canonical provider groups, Revert projection metadata, Notebook/Artifact/lineage state, evidence-review history and checkpoint plan/review/memory snapshots. The text of memories from outside the session's project is left out unless the session menu's "Export session package with all memories" asks for it. Import rejects traversal, duplicate/symlink entries, tampering, compression/size/secret violations, never overwrites an existing session, never starts a Kernel, and remains durably quarantined until a confirmed fresh restart. |
 
 The frontend deliberately treats absent routes as unavailable: controls are
 disabled or show an empty state rather than mutating history or pretending a
 backend action succeeded.
 
-## Demo session (seeded on first boot)
+## Example session (on demand)
 
-On first boot the app seeds a NIF3/DUF34 protein-family analysis that calls the
-real UniProt and RCSB PDB APIs plus a bundled MCP connector, running six
-deterministic Notebook Cells without an LLM key:
+When the session list is empty, the dashboard offers **Run the example
+analysis**, which posts `{"confirm": true}` to `POST /api/v1/example/session`.
+A fresh boot seeds nothing unless `OPENAI4S_SEED_DEMO=1` is set, and either
+path seeds at most once. The example is a NIF3/DUF34 protein-family analysis
+that calls the real UniProt and RCSB PDB APIs plus a bundled MCP connector,
+running six deterministic Notebook Cells without an LLM key:
 
 1. UniProt sequence retrieval.
 2. A bundled MCP connector call.

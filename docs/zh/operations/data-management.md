@@ -2,11 +2,11 @@
 title: 数据、备份与恢复
 description: OpenAI4S 数据目录内容、一致性备份流程、恢复验证与可移植性边界。
 canonical: true
-last_verified: 2026-07-14
+last_verified: 2026-12-07
 verification: code-and-tests
 status: current
 audience: [operators, contributors]
-verified_commit: a92e736
+verified_commit: d12ab264e
 owner: OpenAI4S maintainers
 ---
 
@@ -14,7 +14,7 @@ owner: OpenAI4S maintainers
 
 一个 OpenAI4S 实例不仅仅是 SQLite 数据库。持久状态分别存放在 `openai4s.db` 和 `OPENAI4S_DATA_DIR` 下的文件中。可恢复的备份必须保存**守护进程已停止这一时间点上的整个目录**。
 
-默认目录是 `~/.openai4s`；由 supervisor 管理的安装应设置一个明确路径，例如 `/var/lib/openai4s`。同一时刻只能有一个守护进程拥有该目录。
+默认目录是 `~/.openai4s`；由 supervisor 管理的安装应设置一个明确路径，例如 `/var/lib/openai4s`，并且每个 CLI 命令也都接受 `--data-dir`。同一时刻只能有一个守护进程拥有该目录。
 
 ## 数据分类
 
@@ -22,20 +22,26 @@ owner: OpenAI4S maintainers
 
 | 位置 | 内容 |
 |---|---|
-| `openai4s.db` | Session、message、Action Ledger、Cell 记录、设置与已保存的模型 profile、connector 配置、权限状态、Artifact metadata、plan、review、memory、checkpoint、branch 与 recovery 记录 |
-| `agent-workspaces/` | 每个 Session 和 branch 的活动工作文件 |
-| `artifact-versions/` 与 `artifacts/` | 不可变或旧版 Artifact 快照 |
-| `workspace-cas/` | checkpoint 引用的内容寻址 workspace blob 与 tree |
+| `openai4s.db`（以及可能存在的 `-journal`、`-wal` 或 `-shm` 文件） | Session、message、Action Ledger、Cell 记录、设置与已保存的模型 profile、connector 配置、权限状态、Artifact metadata、plan、review、memory、checkpoint、branch、recovery 记录，以及凭据引用（当 `OPENAI4S_SECRET_STORE=plaintext` 时则是凭据本身） |
+| `openai4s.db.pre-upgrade.bak` 与 `openai4s.db.v<N>.bak` | 最近一次成功升级之前的数据库（从 1.0.3 起保留），以及升级失败时留下的副本 |
+| `access-token` | 守护进程的访问令牌，权限 `0600`；重启后保持不变，在启动前删除它即可轮换 |
+| `agent-workspaces/`、`cluster-workspaces/`、`connector-workspaces/` 与 `delegation-scratch/` | Session 与 branch、集群会话、connector 以及委派子 agent 的活动工作文件 |
+| `artifact-versions/` 与 `artifacts/` | 不可变的 Artifact 版本，以及 `save_artifact` 的副本 |
+| `workspace-cas/` | checkpoint、fork 与 revert 引用的内容寻址 workspace blob 与 tree |
 | `uploads/` | 尚未限制到 Session workspace 内的上传文件 |
-| `user-skills/` 与 `dynamic-tools/` | 用户编写的可执行 recipe，以及 Session/project/global 动态工具状态 |
+| `user-skills/`、`project-skills/` 与 `dynamic-tools/` | 用户编写的可执行 recipe、项目范围的 Skill，以及 Session/project/global 动态工具状态 |
 | `session-imports/` | 从可移植 Session package 导入并通过验证的文件 |
-| `compaction-history/`、`tool-results/` 与 `logs/` | 历史 context slice、tool material 与运维日志 |
-| `compute-jobs/` 与 `hpc/` | 使用相关功能时由 command 创建的本地 working file 与已收取的远程计算输出；本地 job metadata/output buffer 本身位于进程内存中 |
-| `remote_compute.json` | 已注册的 SSH host 与远程 capability metadata，但不含 SSH private key |
+| `compaction-history/`、`tool-results/`、`logs/` 与 `orchestration-logs/` | 归档的 context slice、溢出保存的 tool output、事件日志 `logs/events.log`、supervisor 输出以及编排日志 |
+| `compute-jobs/`、`hpc/` 与 `hpc-stage/` | 使用相关功能时由 command 创建的本地 working file，以及暂存或已收取的远程计算输出；本地 job metadata/output buffer 本身位于进程内存中 |
+| `environments/`、`env-provision/`、`micromamba/` 与 `bin/` | 受管理的 Python/R 内核环境 generation、配置任务的状态与日志，以及包管理器；可以根据环境规格重建，但之后装入其中的软件包除外 |
+| `cache/` | 可重新生成的缓存；Settings → Storage 唯一可以清空的类别 |
+| `shares/` | 使用分享功能时的只读分享快照 |
+| `mhs-lab/` 与 `openmhs/` | 模拟实验室的设置、已安装设备、每个设备的证据链与急停锁存状态、LIMS，以及 `openai4s lab setup` 拉取的 OpenMHS 检出 |
+| `remote_compute.json`、`cluster.toml` 与 `install-id` | 已注册的 SSH host 与远程 capability metadata（不含 SSH private key）、批处理调度器配置，以及为远程 BYOC 沙箱打标签的安装身份 |
 | `openai4s_tape.json` | 启用录制时的可选 replay material |
 | `openai4s.pid` 与 `daemon.json` | 临时进程 metadata；保存在归档中没有问题，但恢复后已失效 |
 
-SQLite 可能包含已保存的 API key。即使专用凭据字段经过脱敏，日志、message、Cell 源码、tool output、文件与导出也可能包含 secret 或受监管研究数据。对完整备份实施保留、加密与访问控制策略。
+凭据通常经由 secret broker 保存：系统 keychain 或 Secret Service，或注入到守护进程环境中的变量。只有选择了 `OPENAI4S_SECRET_STORE=plaintext`，或者数据库早于凭据迁移到 broker 之前写入（例如较旧的备份）时，SQLite 中才会有明文凭据；升级前副本保存的是升级前数据库中的全部内容。即使专用凭据字段经过脱敏，日志、message、Cell 源码、tool output、文件与导出也可能包含 secret 或受监管研究数据。对完整备份实施保留、加密与访问控制策略。
 
 ## 数据目录之外的状态
 
@@ -43,11 +49,13 @@ SQLite 可能包含已保存的 API key。即使专用凭据字段经过脱敏�
 
 - 已部署的代码修订版与发行版专属虚拟环境；
 - checkout 本地的 `.env` 或 supervisor 环境文件；
-- 操作系统 keychain 与仅在内存中的 `host.credentials` vault；
+- 操作系统 keychain、通过环境变量注入的凭据，以及仅在内存中的 `host.credentials` vault；
 - `~/.ssh/config`、SSH private key 与 ssh-agent 状态；
-- conda 环境和外部 R/Python 安装；
+- 使用 `openai4s setup --in-place` 创建的 conda 环境，以及外部 R/Python 安装；
+- 关联的本地项目文件夹，包括写在每个文件夹内的 `.openai4s/` 历史归档；
+- 来自源码树子模块或通过 `OPENAI4S_OPENMHS` 指定的 OpenMHS 检出；
 - provider/cloud 凭据、Docker image 与 container；
-- 有意保留在远程计算 host 上的文件；
+- 有意保留在远程计算 host 上的文件，以及分享中继及其 tokens 文件；
 - 未在受管部署中明确配置的服务用户默认计算安装身份。
 
 在每份备份旁记录源码修订版、Python/R 版本、所选环境、相关的非 secret 配置与外部服务依赖。使用独立的 secret management system 存储凭据，并测试重新关联，而不是把明文写入备份 manifest。
@@ -62,7 +70,7 @@ chmod 0700 "$OPENAI4S_DATA_DIR"
 chmod -R go-rwx "$OPENAI4S_DATA_DIR"
 ```
 
-应用会使用进程 umask 创建若干文件，但不会对所有已有文件追溯统一权限。恢复、手动复制文件以及导入包/工具后，应重新检查权限。不要将数据目录设为静态 Web 服务器的 document root。
+守护进程启动时会把数据目录及其 `logs/`、`artifacts/`、`tool-results/` 与 `compaction-history/` 子目录设为 `0700`，并把数据库及其附属文件、访问令牌和升级前副本设为 `0600`。其他文件按进程 umask 创建，应用不会对所有已有文件追溯统一权限。恢复、手动复制文件以及导入包/工具后，应重新检查权限。不要将数据目录设为静态 Web 服务器的 document root。
 
 ## 一致性实例备份
 
@@ -71,7 +79,7 @@ chmod -R go-rwx "$OPENAI4S_DATA_DIR"
 1. 阻止新任务进入，并等待活动中的本地/远程任务完成，或明确取消它们。
 2. 使用进程 supervisor，或在服务环境下运行 `openai4s stop`，干净地停止守护进程。
 3. 确认进程已经退出。不要只相信可能过期的 pidfile。
-4. 使用能够保留 mode、owner、timestamp、symlink 和 filename 的工具复制完整数据目录。
+4. 使用能够保留 mode、owner、timestamp、symlink 和 filename 的工具复制完整数据目录，包括任何 `openai4s.db-wal` 或 `openai4s.db-journal` 文件。
 5. 对生成的归档做 hash 和加密，且仅在快照完成后重启。
 
 代表性的 Linux 命令如下：
@@ -96,7 +104,7 @@ sudo systemctl start openai4s
 
 ### 为什么只备份数据库或在线复制都不够
 
-SQLite `.backup` 能产生一致的数据库镜像，但无法原子捕获 workspace、不可变 Artifact bytes、checkpoint CAS object、Skill file 或远程输出。因此，在线复制目录可能把某次数据库事务与更早或更晚的文件配在一起。只有在运维人员已经验证文件系统能原子冻结整个数据目录，并在写入负载下测试过恢复时，filesystem snapshot 才可能成为可接受的 hot-backup 机制。
+SQLite `.backup` 能产生一致的数据库镜像，但无法原子捕获 workspace、不可变 Artifact bytes、checkpoint CAS object、Skill file 或远程输出。只包含数据库的 `openai4s.db.pre-upgrade.bak` 也是如此。因此，在线复制目录可能把某次数据库事务与更早或更晚的文件配在一起。只有在运维人员已经验证文件系统能原子冻结整个数据目录，并在写入负载下测试过恢复时，filesystem snapshot 才可能成为可接受的 hot-backup 机制。
 
 ## 备份验证
 
@@ -117,7 +125,7 @@ python -c \
   /restore/openai4s/openai4s.db
 ```
 
-`ok` 结果只验证数据库文件，不验证它是否与 Artifact 和 CAS 文件一致；仍须进行隔离的应用检查。
+`ok` 结果只验证数据库文件，不验证它是否与 Artifact 和 CAS 文件一致；仍须进行隔离的应用检查。同一检查也是升级的门槛：完整性检查失败的数据库会被迁移拒绝。
 
 ## 完整恢复
 
@@ -129,17 +137,18 @@ python -c \
 6. 在回环地址上启动，并先验证只读视图，再运行新 Cell 或远程作业。
 7. 保留被替换的目录，直到恢复实例通过有意义的工作负载测试并完成一次新备份。
 
-系统不提供通用数据库 down-migration 契约。应用回滚时，应同时恢复升级前的数据快照与旧代码发行版。
+系统不提供通用数据库 down-migration 契约。当前 schema 版本为 52，0.3.0 及之后的发行版遇到更新 schema 的数据库时，会在写入任何内容之前以 `future_schema` 拒绝。应用回滚时，应同时恢复升级前的数据快照与旧代码发行版。
 
 ## 保留与删除
 
-删除 Session 或 project 会触发引用感知清理，包括数据库行、自有 workspace、version snapshot、dynamic state、import 及无引用 CAS object。它不保证能从 SSD、copy-on-write 文件系统、备份、远程 host 或外部 provider 中安全擦除数据。
+删除 Session 或 project 会触发引用感知清理，包括数据库行、自有 workspace、version snapshot、dynamic state、import、无引用 CAS object 及其只读分享。它不保证能从 SSD、copy-on-write 文件系统、备份、远程 host 或外部 provider 中安全擦除数据。升级后删除或撤销的数据仍会留在 `openai4s.db.pre-upgrade.bak` 中，直到下一次成功升级替换它或运维人员删除它；关联文件夹中的项目历史修订在活动会话删除后也仍然保留。
 
 请分别为以下数据定义保留策略：
 
 - 活动实例数据；
-- 加密的实例备份；
+- 加密的实例备份与升级前的数据库副本；
 - 导出的 Session package 和 Notebook/Artifact ZIP；
+- 只读分享以及从分享下载的副本；
 - 远程作业目录与 provider log；
 - 已撤销凭据和审计证据。
 
@@ -149,3 +158,5 @@ python -c \
 - **Checkpoint/recovery action**可以重建选定的 workspace 与 runtime state。任意 Python/R 内存对象不属于备份契约。
 - **Notebook export**保留 Cell 视图，但不保留 Host RPC、权限、持久 ledger state 或活动 namespace identity。
 - **Session package export**是一种确定性、已清理 secret 的交换格式。导入会刻意创建新 identity、降低 authority，并以隔离的 ended/view-only 状态打开，直到确认全新重启。它适合共享与检查，而不是逐字节恢复实例。
+- **只读分享**通过中继发布单个会话的脱敏快照。接收方的导入同样处于隔离状态；分享不是实例备份。
+- **项目历史**保存在关联文件夹的 `.openai4s/` 目录中，是一份只追加、人类可读的副本。SQLite 仍是活动数据的权威来源，该归档从不用于恢复执行，也不是权限来源。

@@ -52,44 +52,141 @@ EXCLUDED_INTERNAL_ROADMAPS = (
     "refactor-plan.md",
 )
 
+# The curated Skills: every directory directly under the source tree's
+# `skills/` that holds a `SKILL.md` (collections such as `bioskills/` hold
+# their members one level lower and are counted separately below).
 BUNDLED_SKILLS = (
     "admet_genetic",
     "alphafold2",
     "audit-dataset",
+    "bioprobench",
     "boltz",
     "borzoi",
     "catalyst_sar_screening",
     "chai1",
+    "did-analysis",
     "diffdock",
     "esmfold2",
     "evaluate-model",
+    "evidence-walkthrough",
     "evo2",
     "example_stats",
     "fair-esm2",
     "figure-composer",
     "figure-style",
     "indication-dossier",
+    "is-qualitative-analysis",
+    "is-research-design",
+    "is-survey-measurement",
     "ligandmpnn",
     "literature-review",
     "mineral_spectra_analysis",
+    "molecular-dynamics",
     "openfold3",
+    "panel-data-preprocessing",
     "paper-narrative",
     "pdf-explore",
     "plan-ml-experiment",
+    "protein-design-mcp",
     "protein-mutation-enhancement",
     "proteinmpnn",
+    "reaction-atom-mapping",
+    "reaction-condition-recommendation",
+    "reaction-forward-prediction",
+    "reaction-yield-estimation",
+    "remote-compute-modal",
     "remote-compute-nvidia",
     "remote-compute-ssh",
     "retrosynthesis_planning",
+    "rfdiffusion",
     "scgpt",
     "scvi-tools",
+    "single-cell-rna-analysis",
+    "single-step-retrosynthesis",
+    "skill-authoring",
     "solublempnn",
+    "target_druggability_screening",
+    "text-features",
     "using-model-endpoint",
+    "volcengine-datapro",
 )
+
+# Members of the pinned GPTomics/bioSkills collection
+# (`skills/bioskills/*/SKILL.md` in the source tree).
+BIOSKILLS_COLLECTION_COUNT = 561
+BUNDLED_SKILL_TOTAL = len(BUNDLED_SKILLS) + BIOSKILLS_COLLECTION_COUNT
+
+# Bundled-Skill totals that earlier source trees had and the current one
+# makes false. A page or README that states one of them is stale.
+STALE_BUNDLED_SKILL_TOTALS = frozenset({24, 28, 32, 603, 604, 611, 612})
 
 OUTSIDE_DOC_SOURCE_LINK = re.compile(
     r"\]\((?:\.\./)+(?:openai4s(?:_[^/)]+)?|skills|envs|scripts|tests)(?:[/)])"
 )
+
+
+STALE_SKILL_COUNT_PATTERNS = (
+    (r"\b(\d+)\s+bundled\s+Skills?\b", re.IGNORECASE),
+    (r"Bundled Skills \((\d+)\)", 0),
+    (r"(\d+)\s*个内置\s*Skill", 0),
+    (r"内置 Skills（(\d+)）", 0),
+)
+
+
+def _skill_inventory_errors(
+    relative: str, total_heading: str, curated_heading: str
+) -> list[str]:
+    """Check one locale's Skill page against the curated tuple and the total."""
+    path = DOCS / relative
+    if not path.is_file():
+        return [f"missing Skill inventory page: docs/{relative}"]
+    text = path.read_text(encoding="utf-8")
+    errors: list[str] = []
+
+    total = re.search(total_heading, text, re.MULTILINE)
+    if total is None or int(total.group(1)) != BUNDLED_SKILL_TOTAL:
+        stated = total.group(1) if total else "missing"
+        errors.append(
+            f"Skill inventory total in docs/{relative} is {stated}; expected "
+            f"{BUNDLED_SKILL_TOTAL} ({len(BUNDLED_SKILLS)} curated + "
+            f"{BIOSKILLS_COLLECTION_COUNT} bioSkills)"
+        )
+    if not re.search(rf"\b{BIOSKILLS_COLLECTION_COUNT}\b", text):
+        errors.append(
+            f"docs/{relative} does not state the {BIOSKILLS_COLLECTION_COUNT}-member "
+            "bioSkills collection"
+        )
+
+    curated = re.search(curated_heading, text, re.MULTILINE)
+    if curated is None or int(curated.group(1)) != len(BUNDLED_SKILLS):
+        stated = curated.group(1) if curated else "missing"
+        errors.append(
+            f"curated Skill count in docs/{relative} is {stated}; expected "
+            f"{len(BUNDLED_SKILLS)}"
+        )
+    else:
+        # The curated section runs to the next heading. Its table must name
+        # exactly the curated Skills (the reference `example_stats` is named in
+        # prose below the table), so a renamed or removed Skill cannot linger.
+        rest = text[curated.end() :]
+        following = re.search(r"^#{1,3} ", rest, re.MULTILINE)
+        section = rest[: following.start()] if following else rest
+        rows = [line for line in section.splitlines() if line.startswith("|")][2:]
+        listed = [name for row in rows for name in re.findall(r"`([^`]+)`", row)]
+        expected = set(BUNDLED_SKILLS) - {"example_stats"}
+        for name in sorted(set(listed) - expected):
+            errors.append(f"docs/{relative} lists an unknown curated Skill: {name}")
+        for name in sorted(expected - set(listed)):
+            errors.append(f"curated Skill missing from docs/{relative} table: {name}")
+        if len(listed) != len(set(listed)):
+            errors.append(f"docs/{relative} lists a curated Skill twice")
+        if "`example_stats`" not in section:
+            errors.append(f"docs/{relative} does not name `example_stats`")
+
+    for name in BUNDLED_SKILLS:
+        if f"`{name}`" not in text:
+            errors.append(f"bundled Skill missing from docs/{relative}: {name}")
+    return errors
 
 
 def _frontmatter(text: str) -> bool:
@@ -167,23 +264,35 @@ def main() -> int:
         if secret_shape.casefold() in public_text.casefold():
             errors.append(f"private deployment identifier found: {secret_shape!r}")
 
-    skill_doc = (DOCS / "skills.md").read_text(encoding="utf-8")
-    match = re.search(r"## Bundled Skills \((\d+)\)", skill_doc)
-    if match is None or int(match.group(1)) != len(BUNDLED_SKILLS):
-        stated = match.group(1) if match else "missing"
-        errors.append(
-            f"Skill inventory count is {stated}; expected {len(BUNDLED_SKILLS)}"
-        )
-    for name in BUNDLED_SKILLS:
-        if f"`{name}`" not in skill_doc:
-            errors.append(f"bundled Skill missing from docs/skills.md: {name}")
+    for relative, total_heading, curated_heading in (
+        (
+            "skills.md",
+            r"^## Bundled Skills \((\d+)\)$",
+            r"^### Curated OpenAI4S Skills \((\d+)\)$",
+        ),
+        (
+            "zh/skills.md",
+            r"^## 内置 Skills（(\d+)）$",
+            r"^### 精选 OpenAI4S Skills（(\d+)）$",
+        ),
+    ):
+        errors.extend(_skill_inventory_errors(relative, total_heading, curated_heading))
 
-    for readme in (ROOT / "README.md", ROOT / "README_zh.md"):
-        text = readme.read_text(encoding="utf-8")
-        if re.search(r"\b(?:24|28) bundled Skills\b", text, re.IGNORECASE):
-            errors.append(f"stale bundled Skill count in {readme.name}")
-        if re.search(r"(?:24|28) 个内置 Skill", text):
-            errors.append(f"stale bundled Skill count in {readme.name}")
+    stale_sources = [ROOT / "README.md", ROOT / "README_zh.md"]
+    for relative in PUBLISHED_PAGES:
+        stale_sources.extend((DOCS / relative, DOCS / "zh" / relative))
+    for source in stale_sources:
+        if not source.is_file():
+            continue
+        text = source.read_text(encoding="utf-8")
+        for pattern, flags in STALE_SKILL_COUNT_PATTERNS:
+            for found in re.finditer(pattern, text, flags):
+                if int(found.group(1)) in STALE_BUNDLED_SKILL_TOTALS:
+                    errors.append(
+                        f"stale bundled Skill count {found.group(1)} in "
+                        f"{source.relative_to(ROOT)}; the current tree has "
+                        f"{BUNDLED_SKILL_TOTAL}"
+                    )
 
     if errors:
         for error in errors:
@@ -192,7 +301,8 @@ def main() -> int:
 
     print(
         f"docs check: {len(PUBLISHED_PAGES)} English pages, complete Chinese mirror, "
-        f"{len(BUNDLED_SKILLS)} bundled Skills"
+        f"{BUNDLED_SKILL_TOTAL} bundled Skills ({len(BUNDLED_SKILLS)} curated + "
+        f"{BIOSKILLS_COLLECTION_COUNT} bioSkills)"
     )
     return 0
 

@@ -5,8 +5,8 @@ status: current
 audience:
   - contributors
   - operators
-verified_commit: a92e736
-last_verified: 2026-07-14
+verified_commit: d12ab264e
+last_verified: 2026-12-07
 owner: OpenAI4S maintainers
 ---
 
@@ -29,7 +29,7 @@ Three representations can coexist:
 | Representation | Purpose | Mutability |
 |---|---|---|
 | `artifacts` row | Logical name, ownership, priority, and current head. | The head and display metadata change. |
-| `artifact_versions` row | Version identity, checksum/size, producer, and storage metadata. | Content identity is not replaced, but snapshot binding can be backfilled and the current metadata-only rename rewrites stored filenames. |
+| `artifact_versions` row | Version identity, checksum/size, producer, and storage metadata. | Content identity is not replaced, but snapshot binding can be backfilled, and a rename rewrites stored filenames and every live `path` that named the moved file. |
 | Workspace `path` | The file that code and users currently edit. | Mutable and may be overwritten outside OpenAI4S. |
 | `snapshot_path` | Frozen bytes for one version under trusted Artifact storage. | Treated as immutable; restore verifies root, size, and SHA-256 before use. |
 
@@ -39,12 +39,22 @@ tries to backfill such a head before a later Cell or native file tool can
 overwrite it. This is a repair aid, not a substitute for checking
 `snapshot_path` when restore-grade immutability is required.
 
-Artifact restore never rewinds `latest_version_id` to an old row. It verifies
-the historical snapshot, protects and verifies the current head, atomically
-replaces the live file, appends a fresh version, and adds a lineage edge from
-the historical source version to the new restored version. If the database
-compare-and-swap fails, it attempts to restore the previous live bytes and
-removes the uncommitted new snapshot.
+Artifact restore never rewinds `latest_version_id` to an old row, and it
+refuses to "restore" the current head. It verifies the historical snapshot
+(trusted root, size, and SHA-256), then publishes those bytes through the same
+journaled writer that Web uploads and text edits use: the new snapshot and the
+live file are written inside the repository savepoint, a compare-and-swap on
+the expected head appends a fresh version with a lineage edge from the
+historical source version, and only then does the new head become visible. A
+handled failure leaves the previous live bytes and head unchanged. After a
+crash, the next Artifact manager start reads the durable upload journal and
+either finishes cleanup of a committed publish or restores the previous live
+file.
+
+Each version is also classified by filename as a `deliverable`, a `process`
+file (scripts, logs, copies of inputs, and top-level scratch folders), or
+`internal` platform bookkeeping. The classification decides how the Files view
+groups and counts a version; it does not change the stored record.
 
 ## Automatic workspace capture
 
@@ -60,11 +70,11 @@ sequenceDiagram
 
     DB->>DB: allocate execution attempt and Cell identity
     WS-->>WS: notebook_cell_start (transient)
-    FS->>FS: record pre-run mtime_ns map
+    FS->>FS: record pre-run file fingerprints
     FS->>FS: protect latest unsnapshotted Artifact heads
     K->>K: execute Cell
     FS->>FS: optional Matplotlib figure-save probe
-    FS->>FS: record post-run mtime_ns map
+    FS->>FS: record post-run file fingerprints
     DB->>DB: capture/deduplicate environment metadata
     DB->>DB: register each changed file/version with environment ID
     FS->>FS: copy each registered version snapshot
@@ -73,23 +83,37 @@ sequenceDiagram
     WS-->>WS: notebook_cell_finished (transient)
 ```
 
-The diagram shows ordering, not one transaction. In particular, automatic
-capture registers a version before `write_version_snapshot()` copies and binds
-its snapshot. A crash or copy error in that window can leave a version with
-only a mutable live path. Snapshot copying is best-effort and catches
-filesystem errors; the next `protect_latest()` may repair the gap if the live
-bytes still match and have not been replaced.
+The diagram shows ordering, not one transaction. In particular, by default
+automatic capture registers a version before `write_version_snapshot()` copies
+and binds its snapshot. A crash or copy error in that window can leave a
+version with only a mutable live path. Snapshot copying is best-effort and
+catches filesystem errors; the next `protect_latest()` may repair the gap if
+the live bytes still match and have not been replaced. Two paths freeze the
+bytes first instead: a file for which a Host call issued an exact Artifact
+receipt, and every captured file when the default-off
+`OPENAI4S_STAGE1_TRUSTED_DELIVERY=1` flag is set. There the bytes are copied to
+a verified snapshot before the SQLite record, and a file that changes during
+the copy leaves no snapshot and no row.
 
-The pre/post scan records `st_mtime_ns` for regular files under the workspace.
-It excludes hidden paths, dependency trees such as `node_modules`,
+The pre/post scan records, for each regular file under the workspace, its
+device, inode, size, mtime, and kernel-owned ctime, so restoring an mtime with
+`os.utime` does not hide a rewrite. On WSL and on overlayfs mounts, where the
+ctime can lag or be preserved, files up to 8 MiB also carry a SHA-256 digest;
+`OPENAI4S_ARTIFACT_CONTENT_FINGERPRINT=1` or `=0` forces or disables digests.
+The scan excludes hidden paths, dependency trees such as `node_modules`,
 `site-packages` and `venv`, bytecode, package metadata directories, and nested
-Git repositories. A path is captured when it is new or its mtime differs.
+Git repositories. A path is captured when it is new or its fingerprint
+differs.
 
 This has explicit limitations:
 
-- an overwrite that preserves the same mtime is invisible;
+- an overwrite that leaves device, inode, size, mtime, and ctime identical is
+  invisible; that can happen on filesystems whose ctime is not kernel-owned
+  (for example FAT or exFAT on macOS) unless digests are forced, and files over
+  8 MiB are never hashed;
 - a deletion is not versioned, because the post-run scan iterates files that
-  still exist;
+  still exist; deleting a session Artifact's file only makes the Files list
+  re-read which files remain;
 - a rename appears as a new path while disappearance of the old path is not a
   deletion event;
 - writes outside the session workspace are not found by this scan;
@@ -113,29 +137,31 @@ relevant path before changing recovery claims.
 | Cell or `writes_files=True` native Tool | pre-scan → protect old heads → execute → post-scan → SQLite version → snapshot copy/bind | A committed version may temporarily or permanently lack a snapshot. Capture failure does not undo the original file write. |
 | Python provenance writer | writer closes/saves → `prov_record` registers a provisional version and lineage → end-of-Cell capture can finalize the same matching version with snapshot/environment data | Provenance can exist before normal capture, but failures are swallowed and the final capture can still be absent. |
 | `host.save_artifact()` | read source → copy snapshot → register/finalize version with snapshot path → later Cell capture reuses it when identity, checksum, Cell, and path match | The snapshot is removed if registration fails; cleanup is still filesystem best-effort. |
-| Web upload | write live upload → save version row → write/bind snapshot | A database failure can leave an unregistered upload; a later snapshot failure can leave a live-only version. |
-| Web text edit | best-effort protect current bytes → write live text → append version → write/bind new snapshot | Filesystem success is not rolled back if the database append fails. |
-| Artifact restore | verify historical and current bytes → create verified new snapshot → atomically replace live file → SQLite compare-and-swap and fresh version | The service explicitly rolls back live bytes and deletes the new snapshot on persistence failure; rollback failure is reported separately. |
+| Web upload | refuse scope and name conflicts → stage bytes durably beside the target and write a journal → inside the repository savepoint, publish the snapshot and live file → new head becomes visible on commit | A handled failure leaves the previous live bytes, head, checksum, and version count unchanged. After a crash, the next manager start uses the journal to finish cleanup or restore the previous live file. |
+| Web text edit | compare the expected head (409 `artifact_version_conflict` on mismatch) → return the existing version when the text is unchanged → otherwise publish through the Web upload transaction above | Same as Web upload. |
+| Artifact restore | verify the historical snapshot → refuse the current head → publish through the Web upload transaction → compare-and-swap on the expected head appends a fresh version and its lineage edge | Same as Web upload; the historical row is never made current again. |
+| `host.materialise_artifact()` | verify the source version's snapshot (same project only) → publish a copy through the Web upload transaction → new Artifact version in this session with a lineage edge to the source | Another session's file is never read in place, so deleting or reverting the source session does not break this session's lineage. |
 
 ## Rename and edit semantics
 
-The Web rename operation is metadata-only. It validates that the proposed
-relative name would stay inside the workspace, then updates the logical
-Artifact and every version's `filename`. It does **not** move the live file,
-change stored `path` or `snapshot_path`, or append a version. Code must not
-present this operation as a POSIX rename.
-
-This distinction affects later edits: the editor resolves a live path from the
-current logical filename. After a metadata rename, that can be a different path
-from the historical version's stored live path, leaving the old physical file
-in place. Operators should inspect both metadata and paths before reconciling a
-renamed Artifact.
+The Web rename operation keeps the file in its folder: a name that points to
+another folder is refused, and a name typed without an extension keeps the old
+one. A name that another Artifact or another workspace file already uses is
+refused with 409 `artifact_exists`. The live file is moved through the pinned,
+no-follow parent directory, and the logical Artifact, every version's
+`filename`, and every version `path` that named the old file are updated in one
+SQLite transaction; if that update fails, the file is moved back. Snapshots are
+untouched and no version is appended. When the live file is already gone, the
+rename changes metadata only and reports `moved: false`, so the stored paths of
+older versions can then differ from the current name. Operators should inspect
+both metadata and paths before reconciling such an Artifact.
 
 Web editing is restricted to recognized text extensions or text/JSON/CSV/XML/
-JavaScript-like media types; image and known binary formats are rejected. It
-appends a version but, as described above, the live-file write and SQLite
-append are not one transaction. Direct workspace edits bypass this API and are
-visible only if a later capture detects their mtime change.
+JavaScript-like media types; images, gzip streams, Office Open XML containers,
+and known binary formats are rejected. A changed text is published through the
+journaled upload transaction described above. Direct workspace edits bypass
+this API and are visible only if a later capture detects their fingerprint
+change.
 
 ## What object-level provenance actually observes
 
@@ -145,7 +171,7 @@ a finite set of APIs when their optional libraries are importable:
 - built-in `open()` reads and writes;
 - `json.loads()`;
 - pandas CSV, Parquet, JSON, pickle, and Excel readers;
-- pandas `DataFrame`/`Series` slicing and selected `to_*` writers;
+- pandas `DataFrame`/`Series` slicing, `groupby`, and selected `to_*` writers;
 - NumPy `load()` and `save()`;
 - Matplotlib `Figure.savefig()`.
 
@@ -166,15 +192,29 @@ The mechanism is not general Python taint tracking:
   descendant values is not instrumented;
 - built-in file writes see only tags on the strings/bytes passed to `write()` or
   `writelines()`;
-- pandas tag propagation covers `__getitem__`, not every pandas operation;
+- pandas tag propagation covers `__getitem__`, `groupby`, and a few grouped
+  aggregations (`agg`, `aggregate`, `count`, `size`, `sum`, `mean`, `min`,
+  `max`), not every pandas operation;
 - path resolution and Host recording failures are intentionally swallowed so
   provenance cannot break scientific code;
 - `OPENAI4S_PROVENANCE_OFF=1` disables the instrumentation;
-- the Cell execution record currently does not discover a complete generic
-  `files_read` list; the lineage graph relies on observed version edges.
+- object tags and the read list below are separate mechanisms; neither is a
+  complete list of a Cell's data dependencies.
+
+Separately, each Cell's execution record carries a bounded `files_read` list of
+workspace paths. The Python worker collects it with a CPython audit hook on
+`open` events whose call chain starts in the Cell's own synchronous code; the R
+worker traces `readLines`, `readRDS`, `load`, `scan`, the `read.table` family,
+and `data.table::fread` when that package is already loaded. Each list keeps at
+most 256 paths, and reads from background threads, subprocesses, other readers,
+and files outside the workspace are not recorded. After capture, an observed
+read becomes an `input_version_id → output_version_id` edge only when its file
+is unchanged since the Cell started, was read under its own name, hashes within
+8 MiB per file and 32 MiB per Cell, and matches a version of a session
+Artifact; every other read stays recorded and unlinked.
 
 Consequently, a lineage edge is positive evidence that a supported path
-observed a tag. The absence of an edge means “not observed,” not “independent.”
+observed a tag or a verified read. The absence of an edge means “not observed,” not “independent.”
 Do not use this graph alone for regulatory reproducibility, security
 non-interference, or a complete bill of data dependencies.
 
@@ -189,8 +229,11 @@ For every captured output version, OpenAI4S can also associate:
 - explicit input-version edges observed by provenance;
 - a restore edge when a historical version becomes a new head.
 
-Environment snapshots are content-addressed and deduplicated. They describe the
-environment observed for the producing capture; they do not reproduce a
+Environment snapshots are content-addressed and deduplicated. The address
+includes the kernel generation, so a kernel restarted into an unchanged
+environment gets its own row; rows written before generations were part of the
+address carry `generation_confidence` `legacy_unverified`. Snapshots describe
+the environment observed for the producing capture; they do not reproduce a
 container or prove every dynamically loaded library was represented.
 
 ## Contributor and operator rules
@@ -205,9 +248,11 @@ container or prove every dynamically loaded library was represented.
   transaction.
 - Do not make provenance exceptions fail user computation.
 - Test same-name versioning, snapshot failure, workspace drift, expected-head
-  races, rollback failure, rename path divergence, and capture finalization of
-  provisional provenance versions.
+  races, interrupted publishes and journal recovery, rename collisions and a
+  missing live file, and capture finalization of provisional provenance
+  versions.
 
 The owning modules are `openai4s/server/artifacts.py`,
 `openai4s/storage/artifacts.py`, `openai4s/artifact_restore.py`,
-`openai4s/kernel/provenance.py`, and `openai4s/host/data.py`.
+`openai4s/artifact_paths.py`, `openai4s/kernel/provenance.py`,
+`openai4s/server/notebook_lineage.py`, and `openai4s/host/data.py`.

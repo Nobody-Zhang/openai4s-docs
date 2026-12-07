@@ -2,11 +2,11 @@
 title: Security architecture
 description: Trust boundaries, enforced controls, heuristic screeners, failure modes, and safe access assumptions for OpenAI4S.
 canonical: true
-last_verified: 2026-07-14
+last_verified: 2026-12-07
 verification: code-and-tests
 status: current
 audience: [operators, contributors, users]
-verified_commit: a92e736
+verified_commit: d12ab264e
 owner: OpenAI4S maintainers
 ---
 
@@ -14,22 +14,23 @@ owner: OpenAI4S maintainers
 
 This page is the stable compatibility entry for OpenAI4S security documentation. Operators should also follow the concrete [security-hardening checklist](operations/security-hardening.md).
 
-> OpenAI4S is a local or trusted-host, single-user scientific workbench. It is
-> **not** a hardened public multi-tenant service. It executes model-authored
-> code and exposes privileged local/remote operations. Many enter permission
-> and audit controls, but remote-compute coverage is not uniform; keep the
-> daemon on loopback and isolate it with a dedicated OS account.
+> OpenAI4S is a local or trusted-host scientific workbench: single-user by
+> default, with an opt-in team mode that adds accounts. It is **not** a
+> hardened public multi-tenant service. It executes model-authored code and
+> exposes privileged local/remote operations. Many enter permission and audit
+> controls, but remote-compute coverage is not uniform; keep the daemon on
+> loopback and isolate it with a dedicated OS account.
 
 ## Threat model and trust boundaries
 
-The design attempts to limit accidental or adversarial behavior from model-authored Cells, shell commands, untrusted Web/MCP content, and user-installed extensions. It assumes the host operator, daemon code, and built-in components are trusted. It does not claim protection against a malicious administrator, kernel exploit, compromised Python/R interpreter, or mutually untrusted users sharing one daemon account.
+The design attempts to limit accidental or adversarial behavior from model-authored Cells, shell commands, untrusted Web/MCP content, and user-installed extensions. It assumes the host operator, daemon code, and built-in components are trusted. It does not claim protection against a malicious administrator, kernel exploit, compromised Python/R interpreter, or mutually hostile users sharing one daemon account. Team mode separates OpenAI4S-managed session and personal data between accounts; it is not a general same-UID host sandbox.
 
 | Boundary | Runs where | Security meaning |
 |---|---|---|
 | Public documentation | Static files at `/docs/` | May be public; contains no Workbench runtime or data |
-| HTTP/WebSocket Gateway | Daemon process | Single-user control surface; loopback is the primary access boundary |
+| HTTP/WebSocket Gateway | Daemon process | Every request needs the access token (or, in team mode, a login session); loopback is the primary access boundary |
 | JSON control tools and Host RPC | Daemon process | Capability-specific permission, audit, egress, injection-screening, and path-policy checks where configured; coverage is not uniform |
-| Python/R workers | Child processes | Optional OS sandbox plus sanitized environment; Python supports mid-Cell Host RPC, R does not |
+| Python/R workers | Child processes | OS sandbox (`auto` by default, mandatory in team mode) plus sanitized environment; Python supports mid-Cell Host RPC, R does not |
 | Kernel subprocesses / `host.bash` | Under the worker identity | Inherit the worker boundary; shell additionally requires a one-shot Host capability |
 | Local compute jobs | Daemon-side job manager | Privileged local operation, not the Python/R sandbox |
 | `host.compute` provider helpers and SSH services | Local helper/container or remote host | Separate experimental boundary: submission is approval-gated, but result/cancel/close and legacy direct SSH/SCP do not all enter the same approval gate |
@@ -40,21 +41,25 @@ No one layer is sufficient. The intended posture combines loopback access, OS-ac
 
 | Layer | Scope | Default | Failure behavior |
 |---|---|---|---|
-| Loopback bind | Gateway | `127.0.0.1` | No built-in login on loopback; relies on host access control |
-| Non-loopback token | Gateway | Enabled automatically for non-loopback, or by `OPENAI4S_REQUIRE_TOKEN=1` | Rejects requests without one process token, but is not user/role authentication or TLS |
-| Origin check | Mutating `/api` requests and WebSocket upgrade | On | Rejects a present cross-origin `Origin`; clients without `Origin` are accepted |
+| Loopback bind | Gateway | `127.0.0.1` | Relies on host access control plus the access token; a wildcard bind widens exposure |
+| Access token | Gateway | Required on every bind; no opt-out since 0.3.0 | Requests without the cookie, header, or root bootstrap token are refused; it is one process credential, not user/role authentication or TLS |
+| `Host` header allowlist | Every request on a non-wildcard bind | On | Rejects a `Host` other than the loopback names or bound address at the bound port (DNS-rebinding defense); off on a wildcard bind |
+| Origin check | Mutating `/api` requests and WebSocket upgrade | On | Rejects a present cross-origin `Origin` unless listed in `OPENAI4S_TRUSTED_PROXY_ORIGINS`; clients without `Origin` are accepted |
 | Child environment allowlist | Python/R workers and descendants | Always on | Constructs a new allowlisted environment; does not copy the daemon environment |
-| OS kernel sandbox | Python/R workers and descendants | `OPENAI4S_KERNEL_SANDBOX=auto` | `auto` continues unsandboxed with warning/status on failure; `enforce` refuses startup |
-| Raw worker network boundary | OS sandbox | Blocked when sandbox enforced | Not enforced when sandbox is off/degraded; host RPC networking remains separate |
+| OS kernel sandbox | Python/R workers and descendants | `OPENAI4S_KERNEL_SANDBOX=auto` | `auto` continues unsandboxed with warning/status on failure; `enforce` refuses startup; a team-mode Cell is refused when the boundary cannot be established |
+| Raw worker network boundary | OS sandbox | Blocked when sandbox enforced | Not enforced when sandbox is off/degraded; Host RPC networking and the kernel egress proxy are separate paths |
+| Kernel egress proxy | Single-user Cells under an enforced sandbox | On in egress `ask`/`allowlist` | HTTP(S) to ports 80/443 only, per-kernel token, same host policy as the Host tools; not offered in team mode or WSL |
 | Permission broker | Risk-bearing Host/control actions | Seeded rules, interactive `ask` | Headless/unattended defaults deny/pending; explicit `allow` override permits |
 | `host.bash` capability | Exact shell invocation | Required | Missing, expired, reused, mismatched, or wrong-generation token fails closed |
 | Workspace and secret-file checks | File tools | On | Reject path escapes and selected secret-shaped paths |
 | Code classifier | Agent-authored Cells | `heuristic` | Static high-confidence matches block; classifier exceptions fail open |
 | Python `dlopen` audit hook | Python worker | On | Blocks targeted loading from writable roots; not a syscall sandbox and absent from R |
 | Injection scanner | Selected untrusted tool output | On | Annotates detected content; never removes/blocks it and errors fail open |
-| Biosecurity prompt/screener | Agent policy; CLI Cell path for screener | On | CLI `BLOCK` refuses a Cell; `ESCALATE` is advisory; missing/erroring model allows; Web currently has prompt guidance only |
-| Host egress allowlist | Selected Web/search/bash paths | `OPENAI4S_EGRESS=off` | Off or unrecognized mode is fail-open |
-| Web fetch SSRF guard | `web_fetch` redirect chain | On | Blocks resolved private/loopback/link-local/reserved targets unless explicitly overridden |
+| Biosecurity prompt/screener | Agent policy and agent Cells (CLI and Web) | On | `BLOCK` refuses an agent Cell; `ESCALATE` is advisory; missing/erroring model allows |
+| Host egress policy | Selected Web/download/bash paths and the kernel egress proxy | `OPENAI4S_EGRESS`, else the Network page setting, else `ask` | `ask` raises a domain approval card and refuses unattended runs; `allowlist` refuses; `off` or an unrecognized environment value checks nothing |
+| Web fetch SSRF guard | `web_fetch` redirect chain | On | Blocks resolved private/loopback/link-local/reserved/CGNAT targets unless explicitly overridden |
+| Secret store | Saved model, search, connector, and compute credentials | `OPENAI4S_SECRET_STORE=auto` | System keychain after a round-trip self-test, else environment injection; fails closed when neither is available |
+| Remote-compute confinement | BYOC provider helper | `OPENAI4S_COMPUTE_CONFINEMENT=auto` | `auto` degrades visibly without a Seatbelt/bubblewrap boundary; `enforce` refuses every `byoc:*` operation there |
 
 ## Gateway access is local-first
 
@@ -64,9 +69,11 @@ The default Gateway listens on `127.0.0.1:8760`. Reach a remote trusted host thr
 ssh -N -L 8760:127.0.0.1:8760 user@trusted-host
 ```
 
-On loopback, the Gateway intentionally has no application login. A non-loopback bind creates a random process token, prints a tokenized URL, accepts it through the query string, redirects a browser to remove the query, and sets an `HttpOnly` cookie. `/health` remains public. This token does not provide encryption, identity, roles, per-user data separation, rate limiting, or safe Internet exposure.
+Every request except `/health`, `/api/v1/auth/status`, the sign-in route, and grant-bearing preview URLs (described below) requires the daemon's access token, on loopback too. The token is minted once into `<data_dir>/access-token` with owner-only permissions and survives restarts; startup logs do not print it. `openai4s url` (or `openai4s open`) prints a sign-in link whose code works for one sign-in within three minutes and is never the token itself; `openai4s url --token` prints the long-lived `/?token=` form for scripts and launchers. A `?token=` is accepted only on the app root, where the Gateway sets an `HttpOnly`, `SameSite=Strict` cookie that lasts 30 days and redirects to strip the query; a state-changing request carrying `?token=` is refused. Scripts send the token as `Authorization: Bearer <token>` or `X-OpenAI4S-Token`. `OPENAI4S_REQUIRE_TOKEN=0`, which turned the gate off on loopback in 0.2.x, is ignored from 0.3.0. The token does not provide encryption, per-user identity, roles, or safe Internet exposure. In team mode a per-account login cookie replaces it for browsers.
 
-Mutating API requests are rejected when they carry an `Origin` whose network location differs from `Host`; the WebSocket upgrade has the same same-origin check. Non-browser requests without an `Origin` pass. Treat this as CSRF defense in depth, not authentication.
+Before routing, a non-wildcard bind pins the `Host` header to `127.0.0.1`, `localhost`, `::1`, or the bound address at the bound port, which stops a DNS-rebound page from reaching the daemon. A wildcard bind (`0.0.0.0`, as the container image uses) switches that check off and leaves the token as the only control. Mutating API requests are rejected when they carry an `Origin` whose network location differs from `Host`, unless that origin is listed exactly in `OPENAI4S_TRUSTED_PROXY_ORIGINS`; the WebSocket upgrade has the same check. Non-browser requests without an `Origin` pass. Treat this as CSRF defense in depth, not authentication.
+
+Executable HTML Artifact previews run on the other loopback hostname (`127.0.0.1` and `localhost` swap) at the same port, under a signed grant bound to one session, one Artifact version, the minting origin, and an expiry (one hour by default). Their response policy blocks `fetch`, XHR, WebSocket, forms, and external resources; app-origin previews stay script-free. Wildcard binds, remote origins, and reverse-proxy topologies get no executable preview. A grant URL is a bearer read capability until it expires, and a report can still navigate itself away with its own data.
 
 The Workbench and public static documentation must remain separate deployments. Serving static docs from `openai4s.org/docs/` does not justify reverse-proxying the daemon under the same public origin.
 
@@ -85,7 +92,7 @@ The pure-stdlib sandbox adapter wraps workers with:
 - macOS Seatbelt through `sandbox-exec`; or
 - Linux bubblewrap through `bwrap`.
 
-Before accepting a worker it performs a real probe for workspace write, private-temp write, outside-write denial, and raw-network denial when configured. An enforced sandbox broadly permits host reads needed by interpreters while applying targeted read denials for the OpenAI4S database, checkout `.env`, `~/.ssh`, `.netrc`, and `.pgpass`. Writes are confined to the session workspace and private temp. Linux uses a read-only root bind, selected read masks, and a private network namespace; it deliberately retains the host PID namespace. Seatbelt applies explicit write/network policy and targeted read denials.
+Before accepting a worker it performs a real probe for workspace write, private-temp write, outside-write denial, and raw-network denial when configured. An enforced sandbox broadly permits host reads needed by interpreters while applying targeted read denials for the OpenAI4S database, access token, worker-bootstrap secret, share and cluster credential directories (for both the configured data directory and the default `~/.openai4s`), the checkout `.env`, `~/.ssh`, `.netrc`, and `.pgpass`. Writes are confined to the session workspace and private temp. Linux uses a read-only root bind, selected read masks, and a private network namespace; the single-user policy deliberately retains the host PID namespace, while team-mode and WSL policies add a private one. Seatbelt applies explicit write/network policy and targeted read denials, and on macOS also denies reading other processes' arguments and environment.
 
 `OPENAI4S_KERNEL_SANDBOX` accepts:
 
@@ -93,13 +100,15 @@ Before accepting a worker it performs a real probe for workspace write, private-
 - `enforce` — fail closed before worker startup;
 - `off` — explicitly disable and report the boundary.
 
+A team-mode local Cell is stricter: its session read policy is an authorization boundary, so `auto` may not degrade, `off` is refused, and a missing backend or failed self-test prevents the Cell from starting. That policy additionally hides the whole data directory, other members' areas, and stale sibling kernel temp directories, and re-exposes only the current workspace, private temp, and exact read-only session inputs.
+
 `OPENAI4S_KERNEL_ALLOW_RAW_NETWORK=1` is a host-global compatibility override. It should not be enabled routinely. Sandbox status belongs to an exact worker generation and remains `not_started` until a Python/R worker actually runs the test.
 
 This is a process containment layer, not a VM, seccomp policy, or tenant boundary. Host-side services and local compute jobs are outside it.
 
 ## Files, shell, and approvals
 
-File capabilities resolve paths against the active session workspace and reject escapes. Secret-shaped targets such as `.env`, key files, and common SSH private-key names are blocked in the file-tool envelope. The sandbox is still important because static file-tool checks do not mediate arbitrary library calls when a worker is unsandboxed.
+File capabilities resolve paths against the active session workspace and reject escapes. Secret-shaped targets such as `.env`, key files, and common SSH private-key names are blocked in the file-tool envelope, as is any path that descends through `.ssh`, `.aws`, `.gnupg`, `.docker`, `.kube`, `.azure`, `.config/gcloud`, or `.config/gh` below the workspace root. The sandbox is still important because static file-tool checks do not mediate arbitrary library calls when a worker is unsandboxed.
 
 There is no registered native shell tool. `host.bash` asks the Host to authorize an exact command hash, canonical working directory, current worker generation, random challenge, and short expiry. The worker validates and consumes the capability once, then starts the subprocess itself; the Host does not execute that shell. The frame ID remains audit context rather than an additional consume-time binding. Static command and URL-domain checks are defense in depth, not a shell parser or complete path jail.
 
@@ -109,7 +118,9 @@ The permission broker resolves risk-bearing actions against SQLite-backed rules:
 - `deny` returns a recoverable error;
 - `ask` persists a decision request and waits for a human or timeout.
 
-An absent browser subscriber never silently approves. Headless execution defaults to deny unless `OPENAI4S_UNATTENDED_APPROVAL=allow` is explicitly set. Conversation/project/global rules persist; broad wildcard rules widen future authority.
+An absent browser subscriber never silently approves. Headless execution defaults to deny unless `OPENAI4S_UNATTENDED_APPROVAL=allow` is explicitly set. Conversation/project/global rules persist; broad wildcard rules widen future authority. The approval card defaults to `once`.
+
+Package installs always ask. An `env_setup` or `host.env.create` card, or a `bash` pattern that installs packages, offers only `once`; no allow rule for them can be saved, and an existing one is ignored. Installs accept only index package names with optional extras and version clauses (no paths, URLs, or direct references), pin the packages already present, and run in the session kernel's interpreter outside the OS kernel sandbox with a scrubbed environment.
 
 A durable request is not an execution replay. A live decision can resume the exact blocked call. After daemon restart, approving a surviving request records that the old operation did not execute and requires an explicit fresh continuation/replan. A restart-only `once` grant is exact, expires after 15 minutes, and is consumed only by a matching new action. Stored approval payloads are never replayed as arguments.
 
@@ -124,7 +135,7 @@ A durable request is not an execution replay. A live decision can resume the exa
 3. In `heuristic`, residual code with a risk token but no signature is allowed.
 4. In `llm`, residual code is sent to a model; an unparseable answer is unsafe, but a missing key, model/transport exception, or outer gate exception fails open.
 
-Only **agent-origin** Cells are classified. An enabled Notebook REPL's user Cells skip this classifier. The Web and CLI both apply the code classifier to agent Cells.
+Only **agent-origin** Cells are classified. User Cells from the Notebook's manual-cell mode skip this classifier. The Web and CLI both apply the code classifier to agent Cells.
 
 ### Prompt-injection scanner
 
@@ -132,9 +143,7 @@ Selected Web, search, MCP, and tool-declared untrusted results are scanned. A hi
 
 ### Biosecurity policy
 
-The calibrated biosecurity prompt is included in CLI and Web system prompts when enabled. The separate trajectory screener is currently invoked by the CLI Agent's pre-exec path, where `BLOCK` prevents a Cell and `ESCALATE` is logged as advisory. No configured model or a screener exception returns `ALLOW`.
-
-The Web Gateway's current pre-exec callback runs the code classifier but does **not** invoke `screen_trajectory`; Web biosecurity behavior is prompt-level guidance today. Operators must not report the CLI screener as a uniform Gateway enforcement control.
+The calibrated biosecurity prompt is included in CLI and Web system prompts when enabled. The separate trajectory screener runs in the pre-exec path of agent Cells on both the CLI and the Web Gateway; the Web path screens with the session's resolved model configuration. `BLOCK` prevents the Cell, and `ESCALATE` is advisory. No configured model or a screener exception returns `ALLOW`, so the screener is not an enforcement guarantee where no model is available to it.
 
 ### Python audit hook
 
@@ -142,43 +151,65 @@ The Python worker installs a CPython audit hook that targets `ctypes.dlopen` of 
 
 ## Network policy
 
-`web_fetch` applies its private-address guard on every manually handled redirect. `OPENAI4S_ALLOW_PRIVATE_FETCH=1` is an explicit trusted-local override.
+`web_fetch` applies its private-address guard on every manually handled redirect. It refuses loopback, private, link-local, reserved, multicast, unspecified, shared-address-space (`100.64.0.0/10`), and site-local targets, dials the addresses it checked, and refuses a redirect to a non-HTTP(S) scheme. Through an HTTP proxy the check applies to the local resolver's answer, so refusing private addresses is then the proxy's job. `OPENAI4S_ALLOW_PRIVATE_FETCH=1` is an explicit trusted-local override for the Host tools; it does not apply to the kernel egress proxy.
 
-`OPENAI4S_EGRESS=allowlist` applies a host-owned domain allowlist to selected Host Web/search paths and URL domains statically visible in authorized shell commands. Runtime expansion requires a permissioned request. The default `off` mode means no application allowlist, unparseable targets are allowed, and the layer does not intercept arbitrary sockets. It complements rather than replaces worker network namespaces and host firewalls.
+The egress mode is `OPENAI4S_EGRESS` when set, otherwise the mode saved on Settings → Network, otherwise `ask`:
 
-`OPENAI4S_ALLOW_NETWORK=0` disables the Web/search helpers, but model/provider traffic and other host-side integrations have their own paths. Deployment-wide egress control belongs at the OS/network boundary.
+- `ask` (default) — an agent `web_fetch` or `web_download` to a host outside the categories enabled on the Network page, including any redirect hop, raises the domain approval card; an unattended run is refused, naming the host and the setting. Loopback is never asked about, and Cell admission is unchanged.
+- `allowlist` — those requests are refused unless the host is in an enabled category or was granted through `request_network_access`; statically visible URL domains in authorized `host.bash` commands are checked; and a new Python/R Cell is admitted only when its kernel has measured a raw-network block (`enforced`, self-test passed, `network_policy=blocked`), otherwise it ends with `egress_boundary_unavailable`. Remote kernels are always refused.
+- `off` — no application policy. An unrecognized `OPENAI4S_EGRESS` value is treated as `off`.
+
+In single-user mode, a Cell under an enforced Seatbelt sandbox, or bubblewrap outside WSL, reaches HTTP(S) in `ask` or `allowlist` mode through a daemon-run forward proxy: on macOS through one loopback port the profile re-opens, on Linux through a unix socket bridged into the Cell's private network namespace. The proxy requires a per-kernel token, serves `CONNECT` and absolute-form `http://` to ports 80 and 443 only, decides each host with the same categories and grants as the Host tools, resolves an allowed host once and refuses answers that are not globally routable, and logs the host and decision to `<data_dir>/logs/events.log`. In `ask` mode a request to another host waits on the same domain approval card; in `allowlist` it receives a 403. Team-mode and WSL kernels get no proxy and therefore no network, and a loaded `host_only` Skill pauses the proxy for its kernel. An allowed host remains a data channel, and `CONNECT` tunnels are not inspected.
+
+`OPENAI4S_ALLOW_NETWORK=0` disables the Web/search helpers and the kernel proxy, but model/provider traffic and other host-side integrations have their own paths. Deployment-wide egress control belongs at the OS/network boundary.
 
 ## Data and secret exposure
 
-The agent can issue read-only queries through `host.query`, but the Store rejects writes and denylisted internal/secret-bearing tables. The denylist includes model settings, connectors, memories, Host-call logs, permission records, raw Action Ledger and execution attempts, kernel generations, capability/Skill state, delegation state, branches/checkpoints, and recovery records. This is an application guard, not a general SQL information-flow proof.
+The agent can issue read-only queries through `host.query`, but the Store rejects writes and denylisted internal/secret-bearing tables. The denylist includes model settings, connectors, managed endpoint credentials, memories, Host-call logs, permission records, raw Action Ledger and execution attempts, kernel generations, capability/Skill state, delegation state, branches/checkpoints, recovery records, team accounts, login sessions, governance and audit tables, usage metering, orchestration state, and the RL runtime's control tables. This is an application guard, not a general SQL information-flow proof.
+
+Credentials saved through the UI (model profiles, search keys, connector environment values, compute-provider secrets, and object-storage keys) are held by a SecretBroker: the database row stores an opaque `secret://v2/...` reference, and the value lives in the system keychain (macOS `security`, Linux Secret Service) after a round-trip self-test, or is injected through environment variables. `OPENAI4S_SECRET_STORE=auto` fails closed when neither is available; the database holds plaintext only when `plaintext` is selected explicitly or a legacy key could not be migrated. API responses return key names and `has_api_key`, never values.
 
 `host.credentials.set(name, value)` stores plaintext only in an in-memory vault. Credential get/list calls are not written to the Host-call log; set arguments are redacted; replay recording skips set. Other user content can still contain secrets, so protect the database, logs, workspaces, Artifacts, compaction history, exported Notebooks, and portable Session packages according to their contents.
 
-The default Notebook is a read-only execution trace. `OPENAI4S_NOTEBOOK_REPL=1` enables arbitrary user-authored Python/R input and the corresponding lifecycle routes. Agent and user execution still share exact FIFO ownership and cancellation, but enabling the REPL expands who can submit code.
+The default Notebook is a read-only execution trace. Manual cells are a Settings → General switch, off by default and stored in settings; `OPENAI4S_NOTEBOOK_REPL=1` forces them on. In team mode only an administrator changes the switch. While it is off, the mutating `kernel/*` routes return 403. Agent and user execution still share exact FIFO ownership and cancellation, but enabling manual cells expands who can submit code.
 
 ## Remote-compute boundaries
 
-`host.compute` and the purpose-built SSH science services are [Partial/Prototype](compute.md), not a production scheduler or hardened tenant boundary. Remote credentials, provider code, containers, SSH accounts, outputs, and remote retention need separate review.
+`host.compute` and the purpose-built SSH science services are [Partial/Prototype](compute.md), not a production scheduler or hardened tenant boundary. Remote credentials, provider code, containers, SSH accounts, outputs, and remote retention need separate review. An SSH alias named by the agent must be registered or present in the user's `~/.ssh/config`.
 
-The BYOC worker runtime scrubs provider secrets in two stages:
+The host execs the BYOC helper with an exact allowlist of daemon environment variables (command resolution, locale, temporary directories, TLS trust stores, proxies, and the docker CLI and credential-helper variables), so no other daemon variable reaches it, whatever its name. Proxy URLs pass whole, including any user name and password in them. Inside the helper, provider secrets are scrubbed in two stages:
 
 1. before loading a provider module, a baseline removes credential-shaped names and known cloud/provider prefixes;
 2. before reading the credential from stdin/fd 3, the resident runtime re-scrubs using the loaded provider's declared prefixes.
 
-The credential itself is not placed in the helper environment. The guarantee is **name-based**: a secret stored under an unrecognized variable name can remain visible to provider import-time code. Provider modules are trusted extension code and should be reviewed before use.
+The credential itself is not placed in the helper environment. The in-helper scrub is **name-based**: a secret that reaches the helper under an unrecognized variable name can remain visible to provider import-time code. Provider modules are trusted extension code and should be reviewed before use.
+
+`OPENAI4S_COMPUTE_CONFINEMENT` (default `auto`) runs the helper inside Seatbelt or bubblewrap: the user's home is out of reach, writes are confined to the job's stage directory, and on macOS keychain services are denied. The network is deliberately not isolated, because calling a provider's API is the helper's job. `enforce` refuses every `byoc:*` operation where no boundary can be established; `auto` degrades visibly in those cases; `off` skips the wrapping.
 
 The remote capability registry stores SSH aliases and service metadata, not private keys. `host.fold` and `host.score_mutations` return errors when a service is absent or produces no parseable result; they do not synthesize scientific output. A capability registration probe currently proves a path/executable check, not scientific correctness or ongoing service health.
 
+## Team mode and session sharing
+
+### Team mode
+
+Team mode (`OPENAI4S_TEAM_MODE=1`, off by default) adds accounts with roles, per-session ownership with project or private visibility, and a `/login` page whose session cookie replaces the machine token for browsers. Frame- and Artifact-addressed routes answer 404 to a caller who may not see the session, and owner-level lifecycle mutations are a separate check from read access. A member's personal LLM key is sent only to that provider's registered HTTPS, non-local endpoint; otherwise the configuration's own credential is used. Team kernels run under the stricter sandbox policy described above and get no egress proxy.
+
+Team mode does not make the daemon safe to expose. Keep the bind on loopback and reach it through an SSH tunnel or a TLS reverse proxy that rewrites `Host` to the loopback upstream, with the external origin listed in `OPENAI4S_TRUSTED_PROXY_ORIGINS`. Use separate OS accounts, containers, or VMs when members are mutually hostile: ordinary files the daemon account can read outside the managed roots stay readable to a Cell.
+
+### Session sharing
+
+Session sharing (`openai4s share`, off by default) publishes a read-only snapshot through a relay the operator runs; the daemon dials out over WSS and never binds a public port. A visitor reaches only bytes captured at share time by the Session-package export pipeline, whose secret scan fails the publish closed. The snapshot carries the current branch and no checkpoints, saved memories, permission or capability state, API keys, or live kernel, and the share surface does not proxy any Gateway route. The link is a bearer credential, the relay sees plaintext, and the publisher token grants no local-daemon access. Imported shares stay quarantined and view-only until an explicit fresh restart.
+
 ## Known security limits
 
-- There is no multi-user identity or authorization model.
-- Loopback has no application authentication; non-loopback token mode is intentionally small.
-- `auto` sandbox mode may run workers unsandboxed.
-- The sandbox broadly permits host reads and retains the host PID namespace on Linux.
+- Team mode adds accounts and per-session visibility, but it is not a hardened public multi-tenant service or a same-UID host sandbox.
+- The access token is one process-wide credential, required on every bind; it is not per-user identity, TLS, or a public-service login.
+- `auto` sandbox mode may run single-user workers unsandboxed.
+- The sandbox broadly permits host reads, and the single-user Linux policy retains the host PID namespace.
 - Classifiers, injection scanning, and biosecurity screening have documented fail-open/advisory paths.
-- The egress allowlist is off by default and covers selected Host paths only.
+- The default egress mode `ask` asks per host rather than blocking; `off` and unrecognized values check nothing; the policy covers selected Host paths and the kernel egress proxy, not every daemon-side connection, and an allowed host is still a data channel.
 - User Skills, dynamic tools, scientific packages, MCP servers, provider modules, and remote wrappers are executable extension surfaces.
 - Local compute jobs run outside the Python/R sandbox.
-- Remote compute job state and provider lifecycle are not a durable, scheduler-grade security boundary.
+- Remote compute job rows are durable, but the provider lifecycle is not a scheduler-grade security boundary.
 
 Use `OPENAI4S_KERNEL_SANDBOX=enforce`, a dedicated account, loopback-only access, narrow approvals, private data permissions, and tested backups for the strongest currently supported posture.

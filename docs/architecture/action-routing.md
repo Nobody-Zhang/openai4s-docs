@@ -3,8 +3,8 @@ title: Action routing and completion
 description: Exact AgentEngine routing priority, one-cell semantics, completion signals, native batch execution, and canonical provider history.
 status: current
 audience: [contributors, operators]
-verified_commit: a92e736
-last_verified: 2026-07-14
+verified_commit: d12ab264e
+last_verified: 2026-12-07
 owner: OpenAI4S maintainers
 ---
 
@@ -22,7 +22,9 @@ flowchart TD
     Cancelled -->|yes| StopCancel["finish: cancelled"]
     Cancelled -->|no| Submitted{"CompletionPort already has a record?"}
     Submitted -->|yes| StopSubmit["finish: submitted"]
-    Submitted -->|no| Prepare["ContextPolicy.prepare"]
+    Submitted -->|no| Circuit{"No-progress circuit tripped?"}
+    Circuit -->|yes| StopLoop["finish: no_progress"]
+    Circuit -->|no| Prepare["ContextPolicy.prepare"]
     Prepare --> Model["ModelPort.complete"]
     Model --> Append["Append normalized assistant message"]
     Append --> Route["route_action"]
@@ -39,12 +41,18 @@ The engine appends the assistant declaration before execution and appends the ex
 
 Cancellation is checked before a model request and after each execution. Adapters also prevent a late response from a blocking provider call from dispatching a new action after cancellation.
 
+The no-progress circuit is reconstructed from the Action Ledger and checked before each model request. It stops the turn with stop reason `no_progress` when the same call keeps returning the same answer, the same file is reached again and again through varied arguments, calls stay malformed, tool errors repeat, long text repeats, two replies in a row are empty, or a reply keeps promising a cell it never sends. For a repeated successful call it first appends a reminder that names the call and stops only if the call keeps coming. A separate soft budget (`OPENAI4S_TURN_SOFT_BUDGET_CALLS`, `OPENAI4S_TURN_SOFT_BUDGET_INPUT_TOKENS`) adds notes and never stops a turn.
+
+`AgentEngine.step` also accepts a reply sampled outside the Engine. The RL runtime uses this to let an external trainer choose each reply while routing, permissions, kernels, and completion run through the same path.
+
 ## Routing decision table
 
-`route_action(content, tool_calls)` applies the following rules in order:
+`route_action(content, tool_calls, run_cell_offered=...)` applies the following rules in order:
 
 | Condition in one assistant reply | Selected action | What does not run |
 |---|---|---|
+| The model call offered `run_cell`, and the reply's only native call is one valid `run_cell` | The same `CodeCell` a fenced cell would produce | Any fenced code in the same reply |
+| The model call offered `run_cell`, and a `run_cell` call is malformed or sits beside other calls | `NativeToolBatch` in which every call is answered with an error | Every call in the reply |
 | Exactly one native call named `finalize_response` | `FinalizeAction` | Any fenced code in the same reply |
 | One or more native calls in every other combination | Ordered `NativeToolBatch` | Any fenced code in the same reply |
 | No native calls; at least one closed executable fence | The first `CodeCell` in document order | Every later Python/R fence |
@@ -59,6 +67,8 @@ Important consequences:
 - Python fences accept a bare info string, `python`, or `py`. R requires `r` (case-normalized by the fence scanner).
 - Only backtick fences are executable. The scanner understands nested examples and selects a closed top-level block; an unterminated action fence never executes.
 - If the model emits several complete cells, only the first executes. The observation includes a system note that later cells did not run.
+- `run_cell(language, code, description?)` is Engine-owned like `finalize_response` and is never registered as a Tool. A `run_cell` call on a reply whose model call did not offer it is answered as an unknown tool. The Engine offers it alone, withholding every other tool for one model call, after two replies in a row promised a cell and sent only tool calls; it offers it beside the other tools on every later call once a session has used it, and from the first call for a model whose capabilities say it needs it. A `run_cell` cell runs through the same executor, approvals, Notebook, provenance, and artifact capture as a fenced cell, and its observation is returned as that call's tool result. An optional `description` becomes the cell's leading `#` comment line.
+- When native calls displace a complete cell, when a reply promises a cell but carries none, or when a long streak of tool-only replies runs without a cell, the Engine appends a `[system] NOTE:` to the last tool result saying that no code ran. These notes are recorded in the ledger like any other result.
 - The historical fenced `tool` syntax is a compatibility fallback used only after no native call and no Python/R cell was routed. It is not advertised as the primary control surface.
 
 ## Why native calls have priority
@@ -107,7 +117,7 @@ This scheduling behavior is **Implemented**. Parallelism is an optimization, not
 
 ## Cell execution outcome
 
-A routed `CodeCell` passes the adapter's safety gate and then exactly one language runtime. Its response is formatted as an `[Observation]` containing captured stdout, stderr, error/trace information, and usage when available. That observation is appended to provider history as a `role=user` message for the next reasoning step.
+A routed `CodeCell` passes the adapter's safety gate and then exactly one language runtime. Its response is formatted as an `[Observation]` containing captured stdout, stderr, error/trace information, and usage when available. That observation is appended to provider history as a `role=user` message for the next reasoning step, or, for a cell sent through `run_cell`, as that call's `role=tool` result.
 
 A cell error is an observation, not automatically a terminal run error. The model can issue a repair action on the next turn. Likewise, a successful cell is not automatically completion.
 
@@ -122,17 +132,20 @@ There are two valid completion paths.
 `finalize_response` is provider metadata supplied by the Engine, not an instance in the Tool registry. A sole native call becomes `FinalizeAction`. The executor:
 
 1. closes the provider declaration with exactly one canonical tool result;
-2. validates parse success and the closed completion schema;
-3. validates that `completion_bullets` describe completed work; and
-4. returns a completion record only if validation succeeds.
+2. refuses the completion when the same reply also carried a complete cell, because that cell did not run;
+3. validates parse success and the closed completion schema;
+4. validates that `completion_bullets` describe completed work;
+5. when the run has executed no cell and no tool, refuses bullets that claim executed work (for example "Computed" or "Plotted") and any `artifacts` or `metrics`;
+6. for an explicitly selected code task, verifies the claimed source files, entry points, and test evidence, and for a delegated child, checks the output fields its parent asked for; and
+7. returns a completion record only if every check succeeds.
 
-The required arguments are a non-empty `summary` and one to four `completion_bullets`; findings, metrics, artifacts, limitations, and next steps are optional structured fields. Unknown properties are rejected. A malformed finalization produces a repairable tool error and does not complete the run.
+The required arguments are a non-empty `summary` and one to four `completion_bullets`; findings, metrics, artifacts, a main table, deliverables, limitations, next steps, and further task-specific fields are optional. Unknown properties are rejected. A malformed or refused finalization produces a repairable tool error and does not complete the run.
 
 `FinalizeAction` does not start a kernel and may close a tool-only conversation or a run that used scientific cells on earlier turns.
 
 ### Python `host.submit_output(...)`
 
-The injected Python `host` SDK sends `submit_output` through the normal mid-cell Host RPC path. The Host validates and records the completion payload. The outer adapter observes the dispatcher's completion signal only after the Cell transaction returns; in the Web path, file/figure capture and the durable Cell record therefore finish before the Engine accepts completion.
+The injected Python `host` SDK sends `submit_output` through the normal mid-cell Host RPC path. The Host validates the completion bullets, an optional `task_status`, any declared output schema, and the main table shape; reconciles files the output names against what the run produced; applies the same code-task evidence check as `finalize_response`; and records the payload. The outer adapter observes the dispatcher's completion signal only after the Cell transaction returns, and a submission made mid-cell is checked again once capture has completed; in the Web path, file/figure capture and the durable Cell record therefore finish before the Engine accepts completion.
 
 R has no Host RPC and cannot submit completion directly. An R analysis must be followed by either a Python submission cell or a later sole `finalize_response` action.
 
@@ -146,10 +159,11 @@ The following never imply success:
 - an R cell of any kind;
 - cancellation;
 - a safety refusal;
-- plan-mode capture; or
+- plan-mode capture;
+- a `no_progress` stop; or
 - reaching `max_turns`.
 
-Cancellation and turn exhaustion are terminal stop reasons with no completion record. This distinction prevents the UI from presenting partial execution as a successful scientific result.
+Cancellation, a `no_progress` stop, and turn exhaustion are terminal stop reasons with no completion record. This distinction prevents the UI from presenting partial execution as a successful scientific result.
 
 ## Canonical Action Ledger
 
@@ -170,7 +184,9 @@ Context compaction preserves assistant declarations and their Tool results as at
 | Behavior | Status | Limit |
 |---|---|---|
 | Routing priority and first-complete-cell rule | **Contract / Implemented** | One action channel per assistant reply. |
-| Sole structured finalization | **Contract / Implemented** | Invalid or mixed finalization is not completion. |
+| Sole structured finalization | **Contract / Implemented** | Invalid or mixed finalization is not completion, nor is one sent beside a cell that did not run. |
+| Engine-owned `run_cell` | **Implemented** | Offered only as described above; a valid call runs exactly as a fenced cell. |
+| No-progress circuit | **Implemented** | Stops a looping turn as `no_progress`; the soft turn budget only adds notes. |
 | Canonical native results | **Contract / Implemented** | One result per declaration in provider order. |
 | Read-only prefix parallelism | **Implemented** | Only class-declared, resource-compatible calls; maximum concurrency is bounded. |
 | Legacy fenced Tool parsing | **Compatibility-only** | Retained for saved prompts/older clients; not the advertised interface. |
