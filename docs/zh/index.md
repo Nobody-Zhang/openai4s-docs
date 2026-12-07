@@ -7,8 +7,8 @@ audience:
   - contributors
   - operators
   - users
-verified_commit: a92e736
-last_verified: 2026-07-14
+verified_commit: d12ab264e
+last_verified: 2026-12-07
 owner: OpenAI4S maintainers
 hero:
   name: OpenAI4S
@@ -33,11 +33,16 @@ features:
     details: 将部署、数据布局、备份、安全态势、故障模式和恢复作为一等文档内容。
   - title: 如实标注状态
     details: 对已实现、部分实现、原型、计划中和历史能力进行明确标注。
+  - title: 标准库参考
+    details: 内核内 <code>host</code> 库、原生工具、CLI 与配置变量的 API 参考，由 v1.0.3 源码生成。
+    link: https://openai4s.org/std/zh/
+    linkText: 打开参考文档
+    target: _self
 ---
 
 ## 本站记录什么
 
-OpenAI4S 是一个本地优先、面向单用户的科学研究工作台。它以供应商原生 JSON 工具作为编排与权限控制平面，以持久的 Python/R Cell 作为科学执行平面。Python Cell 在运行过程中可以同步调用受审计的 Host 服务。
+OpenAI4S 是一个本地优先的科学研究工作台，默认面向单用户；可选开启的团队模式会增加用户账户。它以供应商原生 JSON 工具作为编排与权限控制平面，以持久的 Python/R Cell 作为科学执行平面。Python Cell 在运行过程中可以同步调用受审计的 Host 服务。
 
 本站同等服务于两类受众：
 
@@ -47,7 +52,7 @@ OpenAI4S 是一个本地优先、面向单用户的科学研究工作台。它�
 文档也包含产品概念和用户指南，但它们不能替代实现状态与故障边界文档。
 
 ::: warning 部署边界
-OpenAI4S Workbench 不是面向公网的多租户服务。请让守护进程仅监听回环地址或可信私有网络。`openai4s.org/docs/` 上的文档站点是一个独立的静态部署。
+OpenAI4S Workbench 不是面向公网的多租户服务。请让守护进程仅监听回环地址或可信私有网络。守护进程在任何绑定地址上都要求访问令牌，团队模式也会增加账户，但两者都不能让守护进程可以安全地对外暴露。`openai4s.org/docs/` 上的文档站点是一个独立的静态部署。
 :::
 
 ## 如何理解状态标签

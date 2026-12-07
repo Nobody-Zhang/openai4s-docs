@@ -165,7 +165,8 @@ export default defineConfig({
           { text: "架构", link: "/zh/architecture" },
           { text: "贡献开发", link: "/zh/contributing/codebase-map" },
           { text: "部署运维", link: "/zh/operations/" },
-          { text: "实现状态", link: "/zh/reference/implementation-status" }
+          { text: "实现状态", link: "/zh/reference/implementation-status" },
+          { text: "标准库", link: "https://openai4s.org/std/zh/", target: "_self" }
         ],
         sidebar: chineseSidebar,
         outline: { label: "本页目录", level: [2, 3] },
@@ -213,7 +214,8 @@ export default defineConfig({
       { text: "Architecture", link: "/architecture" },
       { text: "Contributing", link: "/contributing/codebase-map" },
       { text: "Operations", link: "/operations/" },
-      { text: "Status", link: "/reference/implementation-status" }
+      { text: "Status", link: "/reference/implementation-status" },
+      { text: "Std", link: "https://openai4s.org/std/", target: "_self" }
     ],
     sidebar: englishSidebar,
     outline: { label: "On this page", level: [2, 3] },

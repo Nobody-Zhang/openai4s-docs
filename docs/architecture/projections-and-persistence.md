@@ -5,8 +5,8 @@ status: current
 audience:
   - contributors
   - operators
-verified_commit: a92e736
-last_verified: 2026-07-14
+verified_commit: d12ab264e
+last_verified: 2026-12-07
 owner: OpenAI4S maintainers
 ---
 
@@ -152,11 +152,16 @@ The guarantee stops at the process boundary:
 
 - the `RLock` coordinates threads only in one daemon;
 - `get_store()` is a process-local singleton, not a distributed lock;
-- the current Store does not configure WAL mode or a cross-process busy policy;
+- the Store keeps SQLite's rollback journal in `TRUNCATE` mode rather than WAL
+  (a database another tool already switched to WAL stays in WAL), and its
+  connection waits up to five seconds for a competing lock before it
+  reports "database is locked"; that wait is the only cross-process policy;
 - the daemon pidfile prevents the normal CLI from starting a second daemon, but
   it is an operational guard rather than a database-level lease.
 
-Do not run multiple OpenAI4S daemons against the same data directory. External
+Some CLI commands, such as `openai4s run` and `openai4s init`, open the same
+database from their own process without checking whether a daemon is live. Do
+not run multiple OpenAI4S daemons against the same data directory. External
 readers should use supported read APIs or an offline copy, not an independent
 writer connection.
 
@@ -164,6 +169,29 @@ writer connection.
 `get_store()` for the same path creates a new connection generation. Long-lived
 services must therefore resolve Store-backed repositories through the current
 owner rather than retaining a repository from a closed Store.
+
+## Schema versions and upgrades
+
+The database records its schema version in `PRAGMA user_version`; this commit
+uses schema 52. Numbered migrations are recorded in `schema_migrations` with a
+checksum, and every pending step runs inside one explicit transaction. A
+database is therefore either fully at the new version or still fully at the old
+one: a failed step rolls back, and running the upgrade again is safe.
+
+Before migrating, the Store runs `PRAGMA integrity_check` and refuses to
+upgrade a damaged database. It then copies the database with SQLite's backup
+API to `openai4s.db.v<old>.bak`. When the upgrade commits, that copy is renamed
+`openai4s.db.pre-upgrade.bak` and replaces the copy an earlier upgrade kept, so
+at most one is kept. A failed upgrade keeps its own `.v<old>.bak` copy and
+leaves the kept one alone. An upgrade that applies a migration which removes
+data (the schema 33 step redacts raw `judge` state in the audit log) keeps no
+copy and deletes the earlier one. The kept copy holds everything the database held, including
+stored credentials; it is a database copy, not a backup of the data directory.
+
+A database newer than the running program is never written. Both a read-only
+preflight and the real connection raise `future_schema`, naming both versions,
+before any write. Downgrade is therefore unsupported; going back to an older
+release means restoring a data-directory copy taken before the upgrade.
 
 ## What a SQLite commit does not cover
 
@@ -197,6 +225,7 @@ When adding persistence or a new projection:
 7. add tests for restart reconstruction, incomplete records, projection
    filtering, and a failure at every external commit boundary.
 
-The owning implementations are `openai4s/store.py`, `openai4s/storage/`,
-`openai4s/agent/ledger.py`, `openai4s/storage/branch_projection.py`, and the
-read services under `openai4s/server/`.
+The owning implementations are `openai4s/store.py`, `openai4s/storage/`
+(including `storage/migrations.py`), `openai4s/agent/ledger.py`,
+`openai4s/storage/branch_projection.py`, and the read services under
+`openai4s/server/`.

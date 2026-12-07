@@ -3,8 +3,8 @@ title: System context and boundaries
 description: Processes, external systems, durable data, trust boundaries, and deployment implications for OpenAI4S contributors and operators.
 status: current
 audience: [contributors, operators]
-verified_commit: a92e736
-last_verified: 2026-07-14
+verified_commit: d12ab264e
+last_verified: 2026-12-07
 owner: OpenAI4S maintainers
 ---
 
@@ -20,18 +20,24 @@ OpenAI4S is a single-host scientific agent system with optional external provide
 | The same provider-neutral engine is composed for CLI and Web runs | **Contract / Implemented** |
 | Python and R execute in separate subprocesses with independent memory | **Contract / Implemented** |
 | Core startup and imports require only the Python standard library | **Contract / Implemented** |
-| OS-level confinement is enforced on every supported host | **Best-effort** in `auto`; **Contract** only when the operator selects `enforce` and startup succeeds |
+| OS-level confinement is enforced on every supported host | **Best-effort** in single-user `auto`; **Contract** when the operator selects `enforce` and startup succeeds, and in team mode, where a Cell is refused unless its boundary is established and self-tested |
+| Every daemon requires its access token, on every bind address | **Contract / Implemented** |
+| Opt-in team mode: accounts, roles, and per-member isolation of OpenAI4S-managed data | **Partial**: off by default; members share the daemon's OS account, so it is not a sandbox between mutually hostile users |
 | Multi-node active-active daemon operation | **Partial / unsupported as a deployment guarantee** |
 
 ## People and external systems
 
 | Actor or system | Interaction with OpenAI4S | Trust implication |
 |---|---|---|
-| Researcher or developer | Uses the browser workbench or one-shot CLI; may approve risk-bearing actions | User input is task data, but approval is an explicit authority boundary. |
-| Operator | Selects bind address, model credentials, sandbox mode, storage location, environments, and remote compute | The operator controls the host and is trusted to configure it correctly. |
+| Researcher or developer | Uses the browser workbench, opened with the daemon's access token, or the one-shot CLI; may approve risk-bearing actions | User input is task data, but approval is an explicit authority boundary. |
+| Team member (opt-in team mode) | Signs in at `/login` with an account that an admin or the local CLI created; sees sessions by project visibility | Accounts identify people to one daemon. They share the daemon's OS account, so ordinary files outside OpenAI4S-managed areas stay readable to their Cells. |
+| Operator | Selects bind address, model credentials, sandbox mode, egress mode, storage location, environments, and remote compute | The operator controls the host and is trusted to configure it correctly. |
 | LLM provider | Receives provider history and returns prose, native tool calls, and code cells | Model output is untrusted input to routing, schema validation, permission checks, and safety gates. |
-| Web, data, MCP, and connector services | Are reached through Host-side capabilities | Returned content is untrusted data and may be injection-screened; access remains policy-gated. |
-| Remote compute provider | Optionally executes explicitly submitted jobs | It is outside the local kernel boundary and has its own transport, credential, and result-validation rules. |
+| Web, data, MCP, and connector services | Are reached through Host-side capabilities, and from Cells through the daemon's egress proxy where the kernel sandbox offers it | Returned content is untrusted data and may be injection-screened; access remains policy-gated by the egress mode (`ask` by default). |
+| Remote compute provider | Optionally executes explicitly submitted jobs; cluster workers dial back only to a worker listener the operator turns on | It is outside the local kernel boundary and has its own transport, credential, and result-validation rules. |
+| Share relay and its visitors (optional) | The daemon dials out to a relay the operator runs and serves read-only session snapshots through that tunnel | The link is the credential and the relay sees plaintext; the relay never reaches the kernel, the dispatcher, or a writable route. |
+| External RL trainer (optional) | Drives rollouts over newline-delimited JSON on the stdin/stdout of `python -m openai4s.rl.serve`, which composes the same `AgentEngine` | The trainer samples each reply; routing, permissions, kernels, and completion stay with OpenAI4S. |
+| OpenMHS lab endpoints (optional) | Simulated instruments reached through native MHS tools or an MCP connector | Ordinary device calls stay approval-gated; a simulated result is not hardware validation. |
 | Local filesystem and SQLite | Hold session state, artifacts, snapshots, approvals, and audit records | They are the durable source for product projections; kernel memory is not. |
 
 ## Deployment and process view
@@ -44,11 +50,13 @@ flowchart TB
     LLM["Configured LLM provider"]
     External["Approved external services"]
     Compute["Optional remote compute"]
+    Relay["Optional share relay"]
 
     subgraph Host["Trusted host, VM, or application container"]
         Gateway["Daemon process<br/>stdlib HTTP + WebSocket<br/>AgentEngine adapters"]
         LocalEngine["One-shot CLI AgentEngine"]
         Dispatcher["HostDispatcher and capability services<br/>permissions · egress · audit"]
+        Proxy["Kernel egress proxy<br/>loopback, per-kernel token"]
         DB[("SQLite under OPENAI4S_DATA_DIR")]
         WS[("Session workspace + immutable snapshots")]
 
@@ -67,16 +75,20 @@ flowchart TB
         Gateway <-->|"JSON-lines frames"| Py
         Gateway <-->|"JSON-lines frames"| R
         LocalEngine <-->|"JSON-lines frames"| Py
+        Py -->|"HTTP(S), when offered"| Proxy
+        R -->|"HTTP(S), when offered"| Proxy
     end
 
     User --> Browser
     User --> Shell
-    Browser <-->|"HTTP / WebSocket"| Gateway
+    Browser <-->|"HTTP / WebSocket, access token"| Gateway
     Shell --> LocalEngine
     Gateway <-->|"LLM wire adapters"| LLM
     LocalEngine <-->|"LLM wire adapters"| LLM
     Dispatcher <-->|"policy-gated calls"| External
+    Proxy -->|"checked destinations"| External
     Dispatcher <-->|"optional jobs"| Compute
+    Gateway -->|"outbound tunnel, read-only snapshots"| Relay
 ```
 
 The diagram shows alternatives, not a requirement to run the Web daemon and one-shot CLI against the same active session. A local CLI run owns its lazy workers for that run. A Web session owns lazy worker slots for longer-lived use.
@@ -93,6 +105,7 @@ The diagram shows alternatives, not a requirement to run the Web daemon and one-
 | `kernel/supervisor.py` | Web-session Python/R slots, exact leases, replacement, stop, and generation lifecycle | Protocol frames and Cell execution |
 | `server/cell_run.py` | One Cell transaction from identity allocation through capture and durable record | Deciding whether the whole agent run is complete |
 | `server/execution_coordinator.py` | Web-facing FIFO admission, cancellation binding, and execution-state projection | Code execution or process signaling without an injected exact lease operation |
+| `security/sandbox.py` and `security/egress_proxy.py` | The OS sandbox wrapped around each local worker, and the loopback proxy that checks a sandboxed Cell's HTTP(S) destinations | The Host tools' own egress checks in `egress.py`, or approval decisions |
 | `store.py` and `storage/` | One SQLite connection facade and domain repositories | Kernel variables or files outside the configured storage/workspace scope |
 | `server/webui/` | Static browser presentation | Canonical runtime state |
 
@@ -110,7 +123,9 @@ This is a **Contract**. A new provider adapter must normalize calls without disc
 
 Workers receive a rebuilt allowlisted environment rather than a copy of the daemon environment. Provider keys, cloud credentials, OAuth data, and loader-injection variables must not leak through ordinary inheritance. The manager communicates over a JSON-per-line pipe isolated from user stdout.
 
-The child environment allowlist and one-reader protocol are **Contract / Implemented**. OS sandbox behavior is deployment-dependent: `auto` may continue while reporting sandbox status `unavailable`, `enforce` fails before worker start if confinement is unavailable, and `off` is an explicit trusted-host choice. See [Security](../security.md).
+The child environment allowlist and one-reader protocol are **Contract / Implemented**. OS sandbox behavior is deployment-dependent: single-user `auto` may continue while reporting sandbox status `unavailable`, `enforce` fails before worker start if confinement is unavailable, and `off` is an explicit trusted-host choice. In team mode a Cell is refused unless its boundary is established and self-tested, even under `auto`, and `off` is refused. See [Security](../security.md).
+
+Under the kernel sandbox a Cell has no raw network. Its HTTP(S) reaches the network only through the daemon's loopback egress proxy, which authenticates each kernel with its own token and checks every destination against the same egress policy the Host web tools use: in the default `ask` mode a host outside the enabled categories waits on a domain approval, and an unattended run is refused. The proxy is not offered in team mode or on WSL, so Cells there have no network. With `OPENAI4S_EGRESS=allowlist`, a Cell is refused before it starts unless the kernel's sandbox is enforced, self-tested, and network-blocked.
 
 ### 3. Worker code to privileged Host capabilities
 
@@ -122,9 +137,11 @@ R has no `host` SDK and cannot cross this boundary mid-cell.
 
 ### 4. Web client to daemon
 
-The default bind is `127.0.0.1`. The product is designed for a trusted local user or access through a protected tunnel. Binding to a non-loopback interface expands the threat model and requires the documented access-token and reverse-proxy controls; it does not turn the daemon into a hardened multi-tenant service.
+The default bind is `127.0.0.1`, and every daemon requires its access token on every bind, loopback included, because any local process or visited web page can reach a loopback port. The token is stored in `<data_dir>/access-token` and survives restarts. A browser presents it once through the URL that `openai4s serve` opens or `openai4s url` prints, then holds an `HttpOnly` cookie; scripts send `Authorization: Bearer <token>` or `X-OpenAI4S-Token`. A Host-header allowlist and the Origin check defend the browser path against DNS rebinding and cross-site requests. Opt-in team mode replaces the token URL with per-person accounts at `/login`.
 
-Loopback default and optional access-token checks are **Implemented**. Safe public multi-tenancy is **Partial / not claimed**.
+The product is designed for a trusted local user or access through a protected tunnel. Binding to a non-loopback interface expands the threat model and needs TLS termination and a reverse proxy; neither the token nor team accounts turn the daemon into a hardened public multi-tenant service.
+
+The loopback default and the required access token are **Implemented**. Team accounts are **Partial** (see the scope table). Safe public multi-tenancy is **not claimed**.
 
 ### 5. Durable records to live runtime
 
@@ -148,7 +165,7 @@ Durable projection is **Implemented**. Verified recovery may rebuild selected st
 
 - Run one daemon against one data directory. The daemon is singleton-managed by its pidfile, and the current architecture does not claim coordinated active-active writers.
 - Back up both `OPENAI4S_DATA_DIR` and project/session workspaces according to the configured layout. A SQLite-only backup is not a complete artifact backup.
-- Keep the HTTP listener on loopback unless a trusted reverse proxy, transport security, and access policy are deliberately configured.
+- Keep the HTTP listener on loopback unless a trusted reverse proxy, transport security, and access policy are deliberately configured. Open the workbench through the URL that `openai4s serve` opens or `openai4s url` prints; the bare address answers with the access-token page.
 - Choose `OPENAI4S_KERNEL_SANDBOX=enforce` when worker startup must fail rather than run degraded. Monitor the reported Python and R sandbox status independently because workers start independently.
 - Set `OPENAI4S_KERNEL_IDLE_TTL` only if releasing idle worker memory is worth losing live Python/R variables. Zero disables automatic release.
 - Do not inject model or cloud credentials into worker environments as a workaround. Add or use a Host capability so credentials remain on the trusted side of the boundary.
@@ -158,4 +175,5 @@ Durable projection is **Implemented**. Verified recovery may rebuild selected st
 - **Partial:** a standalone optional Jupyter bridge uses independent namespaces and does not attach to Web-session Host RPC, artifact capture, FIFO admission, or recovery.
 - **Partial:** remote compute providers have provider-specific confinement and validation; local worker guarantees do not automatically extend to them.
 - **Best-effort:** external services, LLM endpoints, and OS sandbox adapters can be unavailable; adapters surface failures but cannot make those dependencies reliable.
-- **Not claimed:** arbitrary untrusted multi-user code execution on a shared daemon.
+- **Partial:** a cluster session's worker connection authenticates the worker once and is plaintext afterwards; the built-in local and Slurm backends refuse interactive session placement because they do not provide per-allocation isolation.
+- **Not claimed:** arbitrary untrusted multi-user code execution on a shared daemon. Team mode isolates OpenAI4S-managed session and personal data; use separate OS identities, containers, or VMs when members are mutually hostile.

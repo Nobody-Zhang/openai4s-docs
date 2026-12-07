@@ -3,8 +3,8 @@ title: Web runtime
 description: Web-session ownership, FIFO tickets, turn-lock migration, exact-lease watchdogs, Cell transaction ordering, WebSocket events, and completion projection.
 status: current
 audience: [contributors, operators]
-verified_commit: a92e736
-last_verified: 2026-07-14
+verified_commit: d12ab264e
+last_verified: 2026-12-07
 owner: OpenAI4S maintainers
 ---
 
@@ -69,14 +69,14 @@ This separation is **Contract / Implemented**.
 The protocol-neutral `SessionExecutionCoordinator` keeps one queue per session. Every ticket has:
 
 - a globally unique `execution_id` within that session;
-- an owner pair such as `agent/job-id`, `user_repl/request-id`, `lifecycle/operation-id`, or `recovery/operation-id`;
+- an owner pair such as `agent/job-id`, `user_repl/request-id`, `lifecycle/operation-id`, `recovery/operation-id`, or `system/…`;
 - optional branch, language, generation, resource, and reason metadata;
 - a read-only cancellation signal; and
 - a state: `queued`, `running`, `completed`, `failed`, or `cancelled`.
 
-Submission appends to the session queue and promotes the head when no active ticket exists. User work and WebSocket delivery happen outside the coordinator's short-held condition lock, so a long Cell in one session does not block admission in another.
+Submission appends to the session queue and promotes the head when no active ticket exists. A session's pending queue is capped (64 tickets by default); a submission beyond the cap is refused at submit rather than left waiting. When an Agent ticket fails, the Agent tickets queued behind it are held in place and are not admitted until the user resumes the queue (`POST /api/v1/frames/{fid}/execution-queue/resume`). User work and WebSocket delivery happen outside the coordinator's short-held condition lock, so a long Cell in one session does not block admission in another.
 
-`WebExecutionCoordinator` adds browser-facing queue/execution events and binds the admitted ticket to the compatibility cancellation event. During a Cell it also binds a frozen `KernelLease` and an exact interrupt function.
+`WebExecutionCoordinator` adds browser-facing queue/execution events and binds the admitted ticket to the compatibility cancellation event. During a Cell it also binds a frozen `KernelLease` and an exact interrupt function. It also projects a `finalizing` state between scientific work and completion; a ticket in `finalizing` can no longer be cancelled or interrupted.
 
 ### Cancellation rules
 
@@ -105,7 +105,7 @@ This coexistence is **Implemented**, but the duplicate barrier is a **compatibil
 
 ## Exact-lease watchdog
 
-Each scientific Cell runs through the protocol-neutral watchdog against a frozen `KernelLease`. The default timeout is read from `OPENAI4S_CELL_TIMEOUT` (900 seconds when unset); a non-positive or non-finite effective value disables timeout handling.
+Each scientific Cell runs through the protocol-neutral watchdog against a frozen `KernelLease`. The default timeout is read from `OPENAI4S_CELL_TIMEOUT` (900 seconds when unset or not a number); `0`, a negative value, `inf`, or `nan` disables timeout handling, and a very large value is clamped to one year.
 
 While a human permission decision is pending, the watchdog pauses timeout-budget consumption. Cancellation still interrupts a paused execution. If the Cell exceeds the remaining budget or is cancelled, the watchdog applies this ladder:
 
@@ -114,7 +114,7 @@ While a human permission decision is pending, the watchdog pauses timeout-budget
 3. return the normal interrupted response if the worker unwinds;
 4. otherwise kill that exact worker and wait again;
 5. restart the slot when the reader has exited, or detach/abandon it if the reader remains wedged; and
-6. raise `TimeoutError` after a hard recovery, explicitly reporting namespace loss.
+6. raise `TimeoutError` (a cancellation error when the Cell was cancelled) that says what actually happened: the namespace was reset, the reset left no usable replacement because bootstrap failed, or the worker could not be reset from this daemon at all (for example a worker that dialled in from a cluster node, which may still be running the Cell).
 
 Python bootstrap is rerun after a watchdog restart. R has no Python sidecar bootstrap callback. Completion signals, artifacts, SQLite, and WebSockets are intentionally outside the watchdog; it returns a Cell result or raises to `CellExecutionService`.
 
@@ -124,22 +124,24 @@ The timeout policy and lease checks are **Implemented**. Signal delivery and wor
 
 `CellExecutionService` owns the normal Web Cell order. For a visible streaming Agent or developer-REPL Cell:
 
-1. Increment the session's monotonic Cell/state revision and allocate a server Cell ID.
-2. Allocate and mark a durable execution attempt before language preparation.
-3. Prepare the requested language, acquire its generation, and bind that generation to the attempt.
-4. Emit `notebook_cell_start` and compatible activity events.
-5. Snapshot the workspace, protect current artifact versions, and run the agent-cell safety gate.
-6. Execute through the watchdog, emitting bounded `notebook_cell_chunk` stdout events when the worker supports live chunks.
-7. Mark that the worker response arrived.
-8. Capture workspace changes and Python figures; register artifact versions and capture milestones.
-9. Record the immutable Cell and finish the durable execution attempt.
-10. Emit `notebook_cell_finished` with bounded transient output, generation ID, artifact references, and telemetry.
-11. Return the observation to `AgentEngine`.
+1. Acquire the session's capture lease; a racing background capture refuses the Cell before any Cell ID, attempt, or workspace side effect exists.
+2. Increment the session's monotonic Cell/state revision and allocate a server Cell ID.
+3. Allocate and mark a durable execution attempt before language preparation.
+4. Run the posture-independent half of Skill network admission, so a refused Skill's bootstrap never executes (terminal state `skill_network_refused`).
+5. Prepare the requested language, acquire its generation, and bind that generation to the attempt.
+6. Emit `notebook_cell_start` and compatible activity events.
+7. Snapshot the workspace, protect current artifact versions, and run the agent-cell safety gate; then refuse the Cell if its runtime is unavailable or, in `allowlist` egress mode, if the worker's sandbox cannot prove a raw-network block.
+8. Execute through the watchdog, emitting bounded `notebook_cell_chunk` stdout events when the worker supports live chunks.
+9. Mark that the worker response arrived.
+10. Capture workspace changes and Python figures; register artifact versions and capture milestones.
+11. Record the immutable Cell and finish the durable execution attempt.
+12. Emit `notebook_cell_finished` with bounded transient output, generation ID, artifact references, and telemetry.
+13. Return the observation to `AgentEngine`.
 
 The ordering makes several truthfulness properties explicit:
 
 - a worker spawn or environment failure still has a durable attempt;
-- an Agent safety refusal is represented as a non-executed Cell transaction with a `safety_refused` terminal state;
+- an Agent safety refusal, a Skill network refusal, or an egress-boundary refusal is represented as a non-executed Cell transaction with its own terminal state (for example `safety_refused`);
 - artifact capture and the durable Cell record complete before a Python submission can finish the outer run; and
 - transient WebSocket output may be bounded without truncating the stored worker result.
 
@@ -161,7 +163,7 @@ The Web event adapter separates three views of a model reply:
 
 The Action Ledger event is persisted before the corresponding transient Web projection. If no model prose explains an action, deterministic narration supplies an in-progress message without exposing code, raw arguments, or hidden reasoning. After a non-terminal Cell, deterministic outcome narration reports only facts visible in the real observation.
 
-These projections are **Implemented**. The WebSocket replay window is bounded and in-memory; reconnect replay is **Partial** relative to a complete event log. Completed conversation, Timeline, Notebook, and artifact views reload from durable REST projections.
+These projections are **Implemented**. Broadcast events carry a per-root `seq`; a reconnecting client sends `since_seq` and `epoch`, and `replay_begin` reports `gap: true` when the bounded in-memory buffer no longer reaches back or the daemon restarted. Reconnect replay is therefore **Partial** relative to a complete event log, but a gap is detected rather than silent. Completed conversation, Timeline, Notebook, and artifact views reload from durable REST projections.
 
 ## User-visible completion projection
 
@@ -172,11 +174,12 @@ Structured completion and visible assistant text are related but different recor
 3. renders `output`, `completion_bullets`, and those actually changed artifacts into a deterministic final message;
 4. avoids repeating summary text already streamed before the action;
 5. persists each visible assistant prose block with ordering timestamps;
-6. optionally runs the configured reviewer;
-7. updates the durable frame status and emits an execution `finalizing` state;
-8. leaves the inner session-execution scope; a direct invocation completes its FIFO ticket here, while a queued `MessageJob` still owns the outer ticket;
-9. emits the historical terminal `frame_update`; and
-10. for a queued `MessageJob`, completes the outer FIFO ticket immediately after the inner call returns.
+6. emits an execution `finalizing` state;
+7. when automatic review applies (a completed turn that ran a Cell or changed a file), opens the Reviewer card and reads its evidence inside the turn; the verdict arrives in the background after the turn ends, and becomes a follow-up turn only if the session has not moved on;
+8. updates the durable frame status;
+9. leaves the inner session-execution scope; a direct invocation completes its FIFO ticket here, while a queued `MessageJob` still owns the outer ticket;
+10. emits the historical terminal `frame_update`; and
+11. for a queued `MessageJob`, completes the outer FIFO ticket immediately after the inner call returns.
 
 For a visible scientific Cell, `notebook_cell_finished` occurs before control returns to the Engine and therefore before this final completion message. For a direct completion-only Cell, Notebook lifecycle is intentionally hidden, but its capture and durable record still finish before the message.
 
@@ -205,21 +208,21 @@ A reopened session may recreate its in-memory `SessionState`, dispatcher, and wo
 
 ## Operational controls
 
-- `OPENAI4S_NOTEBOOK_REPL=1` enables developer Python/R entry. With it off, mutating Notebook kernel routes are rejected; the Notebook remains a read-only execution trace.
+- Manual Notebook cells are off by default. Settings → General (`PUT /api/v1/notebook/settings`) turns them on, and `OPENAI4S_NOTEBOOK_REPL=1` forces them on. With them off, mutating Notebook kernel routes are rejected; the Notebook remains a read-only execution trace.
 - `OPENAI4S_CELL_TIMEOUT` controls the Cell watchdog, not the total agent-turn duration.
-- `OPENAI4S_KERNEL_IDLE_TTL` optionally releases both language slots only after barrier-safe blocker checks.
+- `OPENAI4S_KERNEL_IDLE_TTL` (seconds; unset or `0` disables it) optionally releases both language slots only after barrier-safe blocker checks.
 - Stopping a kernel preserves durable session content but clears live namespaces.
-- The static UI is served directly from `openai4s/server/webui/`; JavaScript and CSS changes require reload, not a build step.
+- The workbench is the committed Vite build in `openai4s/server/webui/dist/`; a change under `frontend/` needs `npm run build` before the daemon serves it. `OPENAI4S_WEBUI=legacy` serves the frozen `app.js` UI instead.
 
 ## Status summary
 
 | Area | Status | Boundary |
 |---|---|---|
-| Per-session FIFO tickets | **Contract / Implemented** | One admitted execution per session; sessions remain independent. |
+| Per-session FIFO tickets | **Contract / Implemented** | One admitted execution per session; bounded queue depth; sessions remain independent. |
 | `turn_lock` coexistence | **Implemented compatibility constraint** | Always admit before locking. |
 | Exact ticket and lease cancellation | **Contract / Implemented** | No queued-to-running or stale-generation signal spillover. |
-| Watchdog timeout ladder | **Implemented / Best-effort OS signaling** | Hard recovery clears namespace. |
+| Watchdog timeout ladder | **Implemented / Best-effort OS signaling** | A hard recovery reports whether the namespace was actually reset. |
 | Cell transaction and durable attempts | **Implemented** | Attempt identity precedes worker preparation. |
 | WebSocket ordering in a healthy turn | **Implemented** | Cell finish precedes successful completion text. The terminal frame update closes the response path; a queued MessageJob's execution-completed event may follow when its outer ticket exits. |
-| Reconnect replay | **Partial** | Bounded live buffer; durable views reload separately. |
+| Reconnect replay | **Partial** | Bounded live buffer with per-root `seq`, `epoch`, and gap detection; durable views reload separately. |
 | Arbitrary namespace recovery | **Partial / not claimed** | Files and records survive; objects require verified rebuild. |

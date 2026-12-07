@@ -3,8 +3,8 @@ title: Architecture overview
 description: Canonical overview of the OpenAI4S control plane, scientific runtimes, process boundaries, and stable contributor contracts.
 status: current
 audience: [contributors, operators]
-verified_commit: a92e736
-last_verified: 2026-07-14
+verified_commit: d12ab264e
+last_verified: 2026-12-07
 owner: OpenAI4S maintainers
 ---
 
@@ -31,7 +31,7 @@ Architecture statements use these labels deliberately:
 
 ## Runtime at a glance
 
-There is no required application container. The diagram's `OpenAI4S deployment unit` may be a host process, VM, or operator-managed container. Python and R remain separate child processes inside that unit; a container boundary is not a substitute for the kernel sandbox.
+There is no required application container. The diagram's `OpenAI4S deployment unit` may be a host process, VM, or operator-managed container; the project also publishes a linux/amd64 container image and Kubernetes manifests (see [Deployment](operations/deployment.md)). Python and R remain separate child processes inside that unit; a container boundary is not a substitute for the kernel sandbox. An unprivileged container cannot give bubblewrap the namespaces it needs, so under the default `OPENAI4S_KERNEL_SANDBOX=auto` the kernel sandbox there degrades visibly and the container becomes the boundary.
 
 ```mermaid
 flowchart LR
@@ -71,6 +71,13 @@ The model-facing outer loop chooses one action channel for each assistant reply:
 3. otherwise, the first complete Python or R fenced cell; or
 4. no executable action, which produces a corrective observation rather than completion.
 
+The Engine can also offer its own `run_cell` call. It is offered alone on the
+next call after a model has twice announced a cell without sending one, and
+beside the other tools on every call once a session has used it or when the
+provider's capability entry asks for it (currently `ark` and `stepfun`). A
+reply whose only native call is a valid `run_cell` routes as the same Code cell
+a fenced block would produce; `run_cell` mixed with other calls runs nothing.
+
 Within a Python cell, the injected `host` singleton may synchronously call the Host many times before that one cell returns. R uses the same manager-level execute/response contract but intentionally has no `host` object and no mid-cell Host RPC.
 
 ## Stable invariants
@@ -79,7 +86,7 @@ These are the shortest useful review checklist for changes to the runtime:
 
 1. **One provider-neutral outer state machine.** CLI and Web compose [`AgentEngine`](https://github.com/PKU-YuanGroup/OpenAI4S/blob/main/openai4s/agent/engine.py); they do not implement competing routing loops.
 2. **Native calls have routing priority.** If a reply includes provider-native calls, fenced code in the same reply does not execute. A `FinalizeAction` is selected only when `finalize_response` is the sole native call.
-3. **One cell per model step.** With no native call, only the first complete top-level Python/R fence in document order runs. An incomplete fence never runs.
+3. **One cell per model step.** With no native call, only the first complete top-level Python/R fence in document order runs. An incomplete fence never runs. A sole offered `run_cell` call is the one native call that also becomes a Code cell.
 4. **Completion is explicit.** A validated sole `finalize_response` or Python `host.submit_output(...)` can complete a run. Prose, an ordinary tool result, a successful Python/R cell, cancellation, and turn exhaustion cannot.
 5. **One protocol reader per worker.** The concrete `Kernel` owns its worker's synchronous frame loop. The supervisor never reads frames, and the Python worker permits only one in-flight Host RPC transaction.
 6. **Workers are lazy and process-persistent, not magically recoverable.** Tool/finalize-only work starts no language worker. A live worker preserves its namespace; stopping, replacing, crashing, idle-releasing, or restarting it clears in-memory variables. Workspace and durable records are separate and survive.
@@ -106,11 +113,12 @@ For changes to the kernel protocol, run `uv run pytest tests/test_kernel.py`. Fo
 
 Read [System context and boundaries](architecture/system-context.md), [Web runtime](architecture/web-runtime.md), [Security](security.md), and [Configuration](configuration.md). Operationally important boundaries are:
 
-- the daemon is loopback-bound by default and is not an untrusted multi-tenant service;
-- `auto` sandbox mode can report a degraded boundary, while `enforce` fails closed;
+- the daemon is loopback-bound by default, requires its access token on every bind (including loopback), and is not an untrusted multi-tenant service; opt-in team mode adds accounts but does not make it safe to expose;
+- `auto` sandbox mode can report a degraded boundary, while `enforce` fails closed; a team-mode Cell is refused when the sandbox cannot establish its boundary, even under `auto`;
 - SQLite, workspaces, and artifact snapshots are durable; Python/R memory is not;
 - a configured kernel idle TTL releases processes, not session history;
-- the Web control plane can serve tool-only work without allocating a scientific worker.
+- the Web control plane can serve tool-only work without allocating a scientific worker;
+- a local sandboxed Cell has no raw network; its HTTP(S) goes through the daemon's checked egress proxy, which applies the same allowlist and, in the default `ask` egress mode, the same approval card as the Host web tools (the proxy is not offered in team mode or under WSL).
 
 ## Current implementation status
 

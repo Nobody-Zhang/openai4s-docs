@@ -5,8 +5,8 @@ status: current
 audience:
   - contributors
   - operators
-verified_commit: a92e736
-last_verified: 2026-07-14
+verified_commit: d12ab264e
+last_verified: 2026-12-07
 owner: OpenAI4S maintainers
 ---
 
@@ -131,15 +131,35 @@ flowchart LR
 
 - `RLock` 只协调同一个守护进程内的线程；
 - `get_store()` 是进程本地单例，不是分布式锁；
-- 当前 Store 没有配置 WAL 模式或跨进程繁忙处理策略；
+- Store 使用 SQLite 回滚日志的 `TRUNCATE` 模式，而不是 WAL（已被其他工具切换为 WAL 的数据库
+  会保持 WAL）；其连接在报告
+  “database is locked” 之前最多等待五秒以获取被占用的锁，这一等待是唯一的跨进程策略；
 - 守护进程 pidfile 会阻止正常 CLI 启动第二个守护进程，但这只是运维保护，而不是数据库级租约。
 
-不要让多个 OpenAI4S 守护进程使用同一个数据目录。外部读取方应使用受支持的读取 API 或离线
-副本，而不是独立的写入连接。
+部分 CLI 命令（例如 `openai4s run` 与 `openai4s init`）会在自己的进程中打开同一个数据库，
+且不检查守护进程是否在运行。不要让多个 OpenAI4S 守护进程使用同一个数据目录。外部读取方应
+使用受支持的读取 API 或离线副本，而不是独立的写入连接。
 
 `Store.close()` 是幂等的，并且只会移除被缓存的那个确切 Store。之后针对同一路径调用
 `get_store()` 会创建新的连接代次。因此，长生命周期服务必须通过当前所有者解析 Store
 支持的存储库，而不能保留来自已关闭 Store 的存储库。
+
+## Schema 版本与升级
+
+数据库在 `PRAGMA user_version` 中记录其 schema 版本；本提交使用 schema 52。编号迁移连同
+校验和记录在 `schema_migrations` 中，所有待执行步骤都在同一个显式事务中运行。因此数据库
+要么完整处于新版本，要么仍完整处于旧版本：某一步失败会回滚，重新运行升级是安全的。
+
+迁移之前，Store 会运行 `PRAGMA integrity_check`，并拒绝升级已损坏的数据库。随后它使用
+SQLite 的 backup API 将数据库复制为 `openai4s.db.v<old>.bak`。升级提交后，该副本被重命名为
+`openai4s.db.pre-upgrade.bak`，并替换此前升级保留的副本，因此最多只保留一份。失败的升级会
+保留它自己的 `.v<old>.bak` 副本，并且不改动已保留的那一份。如果升级应用了会删除数据的迁移
+（schema 33 步骤会脱敏审计日志中的原始 `judge` 状态），则不保留副本，并删除之前保留的副本。
+保留的副本包含数据库中的全部内容，包括其中存储的凭据；它只是数据库副本，不是数据目录的备份。
+
+运行中的程序绝不会写入比自身更新的数据库。只读预检与正式连接都会在任何写入之前抛出
+`future_schema`，并给出两个版本号。因此不支持降级；回到旧版本意味着恢复升级前制作的数据目录
+副本。
 
 ## SQLite 提交不覆盖的内容
 
@@ -168,6 +188,6 @@ flowchart LR
 6. 修改逻辑分支投影时保留物理审计行；
 7. 为重启重建、不完整记录、投影过滤以及每个外部提交边界上的故障添加测试。
 
-对应实现位于 `openai4s/store.py`、`openai4s/storage/`、
+对应实现位于 `openai4s/store.py`、`openai4s/storage/`（包括 `storage/migrations.py`）、
 `openai4s/agent/ledger.py`、`openai4s/storage/branch_projection.py`，以及
 `openai4s/server/` 下的读取服务。

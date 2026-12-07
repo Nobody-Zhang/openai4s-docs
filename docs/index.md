@@ -7,8 +7,8 @@ audience:
   - contributors
   - operators
   - users
-verified_commit: a92e736
-last_verified: 2026-07-14
+verified_commit: d12ab264e
+last_verified: 2026-12-07
 owner: OpenAI4S maintainers
 hero:
   name: OpenAI4S
@@ -33,11 +33,17 @@ features:
     details: Deployment, data layout, backups, security posture, failure modes, and recovery are first-class documentation.
   - title: Honest status
     details: Implemented, partial, prototype, planned, and historical capabilities are labeled explicitly.
+  - title: Standard library reference
+    details: API reference for the in-kernel <code>host</code> library, the native tools, the CLI and the configuration variables, generated from the v1.0.3 source.
+    link: https://openai4s.org/std/
+    linkText: Open the reference
+    target: _self
 ---
 
 ## What this site documents
 
-OpenAI4S is a local-first, single-user scientific research workbench. It uses
+OpenAI4S is a local-first scientific research workbench, single-user by
+default; an opt-in team mode adds user accounts. It uses
 provider-native JSON tools as an orchestration and permission control plane,
 and persistent Python/R cells as its scientific execution plane. A Python cell
 can synchronously call audited Host services while it is still running.
@@ -54,7 +60,10 @@ implementation status and failure-boundary documentation.
 
 ::: warning Deployment boundary
 The OpenAI4S Workbench is not a public multi-tenant service. Keep the daemon on
-loopback or a trusted private network. The documentation site at
+loopback or a trusted private network. The daemon requires its access token on
+every bind address, and team mode adds accounts, but neither makes the daemon
+safe to expose.
+The documentation site at
 `openai4s.org/docs/` is a separate static deployment.
 :::
 

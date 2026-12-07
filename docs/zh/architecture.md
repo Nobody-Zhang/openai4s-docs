@@ -3,8 +3,8 @@ title: 架构概览
 description: OpenAI4S 控制平面、科学运行时、进程边界与稳定贡献者契约的规范概览。
 status: current
 audience: [contributors, operators]
-verified_commit: a92e736
-last_verified: 2026-07-14
+verified_commit: d12ab264e
+last_verified: 2026-12-07
 owner: OpenAI4S maintainers
 ---
 
@@ -27,7 +27,7 @@ OpenAI4S 拥有纯标准库 Python 控制平面核心：供应商原生 JSON 工
 
 ## 运行时速览
 
-系统不要求使用应用容器。图中的 `OpenAI4S 部署单元` 可以是宿主进程、虚拟机或由运维人员管理的容器。Python 和 R 在该单元内仍是彼此独立的子进程；容器边界不能代替内核沙箱。
+系统不要求使用应用容器。图中的 `OpenAI4S 部署单元` 可以是宿主进程、虚拟机或由运维人员管理的容器；项目也发布 linux/amd64 容器镜像和 Kubernetes 清单（见[部署](operations/deployment.md)）。Python 和 R 在该单元内仍是彼此独立的子进程；容器边界不能代替内核沙箱。非特权容器无法为 bubblewrap 提供所需的命名空间，因此在默认的 `OPENAI4S_KERNEL_SANDBOX=auto` 下，容器内的内核沙箱会可见地降级，由容器充当边界。
 
 ```mermaid
 flowchart LR
@@ -67,6 +67,11 @@ flowchart LR
 3. 否则，首个完整的 Python 或 R 围栏 Cell；或
 4. 没有可执行动作，此时产生纠正性观察，而不是完成运行。
 
+Engine 还可以提供它自己的 `run_cell` 调用。模型连续两次宣布要运行 Cell 却没有发出时，
+下一次调用只提供 `run_cell`；会话用过它之后，或供应商能力表要求时（目前是 `ark` 和
+`stepfun`），每次调用都会把它与其他工具一并提供。若回复中唯一的原生调用是合法的
+`run_cell`，它会被路由为与围栏代码块相同的 Code Cell；`run_cell` 与其他调用混在一起时，什么都不会运行。
+
 在一个 Python Cell 内，注入的 `host` 单例可以在该 Cell 返回之前同步调用 Host 多次。R 使用相同的管理器级 execute/response 契约，但有意不提供 `host` 对象，也不支持 Cell 运行中的 Host RPC。
 
 ## 稳定不变量
@@ -75,7 +80,7 @@ flowchart LR
 
 1. **只有一个供应商中立的外层状态机。** CLI 和 Web 都组合使用 [`AgentEngine`](https://github.com/PKU-YuanGroup/OpenAI4S/blob/main/openai4s/agent/engine.py)，不会实现相互竞争的路由循环。
 2. **原生调用拥有路由优先级。** 如果回复包含供应商原生调用，同一回复中的围栏代码不会执行。仅当 `finalize_response` 是唯一的原生调用时，才选择 `FinalizeAction`。
-3. **每个模型步骤只执行一个 Cell。** 没有原生调用时，只运行文档顺序中的首个完整顶层 Python/R 围栏。未闭合的围栏绝不运行。
+3. **每个模型步骤只执行一个 Cell。** 没有原生调用时，只运行文档顺序中的首个完整顶层 Python/R 围栏。未闭合的围栏绝不运行。唯一的、已提供的 `run_cell` 调用是唯一会变成 Code Cell 的原生调用。
 4. **完成必须显式发生。** 通过校验的唯一 `finalize_response` 或 Python `host.submit_output(...)` 可以完成一次运行。普通文本、普通工具结果、成功的 Python/R Cell、取消和轮数耗尽都不能完成运行。
 5. **每个工作进程只有一个协议读取者。** 具体 `Kernel` 拥有其工作进程的同步帧循环。监督器绝不读取帧，Python 工作进程只允许一个正在进行的 Host RPC 事务。
 6. **工作进程惰性启动且在进程存活期间持久，但并不会自动恢复。** 只用工具/完成动作的工作不会启动语言工作进程。存活的工作进程保留其命名空间；停止、替换、崩溃、空闲释放或重启会清除内存变量。工作区和持久记录彼此独立，并会保留。
@@ -102,11 +107,12 @@ flowchart LR
 
 请阅读[系统上下文与边界](architecture/system-context.md)、[Web 运行时](architecture/web-runtime.md)、[安全](security.md)和[配置](configuration.md)。对运维尤为重要的边界包括：
 
-- 守护进程默认绑定回环地址，不是面向不可信用户的多租户服务；
-- `auto` 沙箱模式可以报告降级边界，而 `enforce` 会以关闭方式失败；
+- 守护进程默认绑定回环地址，在任何绑定地址（包括回环）上都要求访问令牌，不是面向不可信用户的多租户服务；需显式开启的团队模式增加了账户，但并不使其可以安全地对外暴露；
+- `auto` 沙箱模式可以报告降级边界，而 `enforce` 会以关闭方式失败；团队模式下若沙箱无法建立边界，即使在 `auto` 下 Cell 也会被拒绝；
 - SQLite、工作区和制品快照是持久的；Python/R 内存不是；
 - 配置内核空闲 TTL 会释放进程，而不会删除会话历史；
-- Web 控制平面无需分配科学工作进程即可处理纯工具工作。
+- Web 控制平面无需分配科学工作进程即可处理纯工具工作；
+- 本地沙箱内的 Cell 没有原始网络；其 HTTP(S) 经由守护进程受检查的出口代理，代理使用与 Host 网页工具相同的白名单，并在默认的 `ask` 出口模式下使用相同的审批卡片（团队模式和 WSL 下不提供该代理）。
 
 ## 当前实现状态
 

@@ -3,8 +3,8 @@ title: 动作路由与完成
 description: AgentEngine 的精确路由优先级、单 Cell 语义、完成信号、原生批量执行和规范供应商历史。
 status: current
 audience: [contributors, operators]
-verified_commit: a92e736
-last_verified: 2026-07-14
+verified_commit: d12ab264e
+last_verified: 2026-12-07
 owner: OpenAI4S maintainers
 ---
 
@@ -22,7 +22,9 @@ flowchart TD
     Cancelled -->|是| StopCancel["结束：cancelled"]
     Cancelled -->|否| Submitted{"CompletionPort 已有记录？"}
     Submitted -->|是| StopSubmit["结束：submitted"]
-    Submitted -->|否| Prepare["ContextPolicy.prepare"]
+    Submitted -->|否| Circuit{"无进展断路器已触发？"}
+    Circuit -->|是| StopLoop["结束：no_progress"]
+    Circuit -->|否| Prepare["ContextPolicy.prepare"]
     Prepare --> Model["ModelPort.complete"]
     Model --> Append["追加规范化助手消息"]
     Append --> Route["route_action"]
@@ -39,12 +41,18 @@ flowchart TD
 
 系统会在请求模型前和每次执行后检查取消。适配器还会阻止阻塞式供应商调用的迟到响应在取消后分派新动作。
 
+无进展断路器从 Action Ledger 重建，并在每次请求模型前检查。以下情况会以停止原因 `no_progress` 结束本轮：同一调用反复得到相同回答、通过不同参数反复访问同一文件、调用持续格式错误、工具错误反复出现、长文本重复、连续两条回复为空，或回复不断承诺运行 Cell 却从未发送。对于反复成功的同一调用，它会先追加一条点名该调用的提醒，只有该调用继续出现时才停止。另有一个软预算（`OPENAI4S_TURN_SOFT_BUDGET_CALLS`、`OPENAI4S_TURN_SOFT_BUDGET_INPUT_TOKENS`），它只追加提示，从不结束一轮。
+
+`AgentEngine.step` 也接受在 Engine 之外采样得到的回复。RL 运行时借此让外部训练器选择每条回复，而路由、权限、内核与完成仍走同一条路径。
+
 ## 路由决策表
 
-`route_action(content, tool_calls)` 按顺序应用以下规则：
+`route_action(content, tool_calls, run_cell_offered=...)` 按顺序应用以下规则：
 
 | 单个助手回复中的条件 | 选择的动作 | 不会运行的内容 |
 |---|---|---|
+| 该次模型调用提供了 `run_cell`，且回复中唯一的原生调用是一个有效的 `run_cell` | 与围栏 Cell 相同的 `CodeCell` | 同一回复中的任何围栏代码 |
+| 该次模型调用提供了 `run_cell`，且某个 `run_cell` 调用格式错误或与其他调用并存 | 每个调用都以错误作答的 `NativeToolBatch` | 回复中的每个调用 |
 | 恰好一个名为 `finalize_response` 的原生调用 | `FinalizeAction` | 同一回复中的任何围栏代码 |
 | 其他任何组合中的一个或多个原生调用 | 有序 `NativeToolBatch` | 同一回复中的任何围栏代码 |
 | 没有原生调用；至少有一个闭合的可执行围栏 | 文档顺序中的第一个 `CodeCell` | 后续所有 Python/R 围栏 |
@@ -59,6 +67,8 @@ flowchart TD
 - Python 围栏接受空信息字符串、`python` 或 `py`。R 要求 `r`（围栏扫描器会统一大小写）。
 - 只有反引号围栏可执行。扫描器能识别嵌套示例，并选择闭合的顶层块；未终止的动作围栏绝不执行。
 - 如果模型输出多个完整 Cell，只执行第一个。观察中会包含系统说明，指出后续 Cell 未运行。
+- `run_cell(language, code, description?)` 与 `finalize_response` 一样由 Engine 拥有，从不注册为 Tool。在未提供它的模型调用所产生的回复中，`run_cell` 调用会被当作未知工具作答。当连续两条回复都承诺运行 Cell 却只发送了工具调用时，Engine 会在下一次模型调用中只提供 `run_cell`，暂时撤下其他所有工具；会话用过一次之后，它在之后每次调用中与其他工具一起提供；对于能力声明需要它的模型，从第一次调用起就提供。`run_cell` Cell 与围栏 Cell 走同一个执行器、审批、Notebook、来源追踪与制品捕获，其观察作为该调用的工具结果返回。可选的 `description` 会成为该 Cell 开头的 `#` 注释行。
+- 当原生调用挤掉了一个完整 Cell、回复承诺运行 Cell 却没有附带 Cell，或连续多条回复只含工具调用而没有 Cell 时，Engine 会在最后一条工具结果后追加一条 `[system] NOTE:`，说明没有运行任何代码。这些提示会像其他结果一样记入账本。
 - 历史围栏 `tool` 语法是兼容性回退，仅在没有路由任何原生调用或 Python/R Cell 后使用。它不是公开推荐的主要控制界面。
 
 ## 原生调用为何优先
@@ -107,7 +117,7 @@ flowchart TD
 
 ## Cell 执行结果
 
-路由得到的 `CodeCell` 会经过适配器的安全门控，然后进入且只进入一个语言运行时。其响应会被格式化为 `[Observation]`，包含捕获的 stdout、stderr、错误/跟踪信息，以及可用时的用量数据。该观察作为 `role=user` 消息追加到供应商历史，供下一步推理使用。
+路由得到的 `CodeCell` 会经过适配器的安全门控，然后进入且只进入一个语言运行时。其响应会被格式化为 `[Observation]`，包含捕获的 stdout、stderr、错误/跟踪信息，以及可用时的用量数据。该观察作为 `role=user` 消息追加到供应商历史，供下一步推理使用；通过 `run_cell` 发送的 Cell 则作为该调用的 `role=tool` 结果追加。
 
 Cell 错误是一条观察，不会自动成为终止运行错误。模型可以在下一轮发出修复动作。同样，Cell 成功也不会自动代表完成。
 
@@ -122,17 +132,20 @@ Web Cell 执行包含更大的事务——持久尝试、工作进程代际、�
 `finalize_response` 是 Engine 提供的供应商元数据，而不是 Tool 注册表中的实例。唯一的原生调用会成为 `FinalizeAction`。执行器会：
 
 1. 用恰好一个规范工具结果闭合供应商声明；
-2. 校验解析成功以及封闭的完成模式；
-3. 校验 `completion_bullets` 描述的是已经完成的工作；以及
-4. 仅在校验成功时返回完成记录。
+2. 如果同一回复还携带了一个完整 Cell，则拒绝该完成，因为那个 Cell 并未运行；
+3. 校验解析成功以及封闭的完成模式；
+4. 校验 `completion_bullets` 描述的是已经完成的工作；
+5. 当本次运行没有执行任何 Cell 或工具时，拒绝声称已执行工作的要点（例如 "Computed" 或 "Plotted"）以及任何 `artifacts` 或 `metrics`；
+6. 对显式选定的代码任务，核验所声称的源文件、入口点与测试证据；对被委派的子 Agent，检查父 Agent 要求的输出字段；以及
+7. 仅在所有检查都通过时返回完成记录。
 
-必需参数包括非空 `summary` 以及一至四条 `completion_bullets`；发现、指标、制品、限制和后续步骤是可选结构化字段。未知属性会被拒绝。格式错误的完成会产生可修复的工具错误，不会完成运行。
+必需参数包括非空 `summary` 以及一至四条 `completion_bullets`；发现、指标、制品、主表、交付物、限制、后续步骤以及其他任务特定字段都是可选的。未知属性会被拒绝。格式错误或被拒绝的完成会产生可修复的工具错误，不会完成运行。
 
 `FinalizeAction` 不会启动内核，可用于结束纯工具对话，也可以结束前面轮次曾使用科学 Cell 的运行。
 
 ### Python `host.submit_output(...)`
 
-注入的 Python `host` SDK 通过普通的 Cell 内 Host RPC 路径发送 `submit_output`。Host 校验并记录完成载荷。仅当 Cell 事务返回后，外层适配器才观察调度器的完成信号；因此在 Web 路径中，文件/图形捕获和持久 Cell 记录会先于 Engine 接受完成而结束。
+注入的 Python `host` SDK 通过普通的 Cell 内 Host RPC 路径发送 `submit_output`。Host 会校验完成要点、可选的 `task_status`、任何声明的输出模式以及主表结构；将输出中提到的文件与本次运行实际产出的文件对账；执行与 `finalize_response` 相同的代码任务证据检查；然后记录载荷。仅当 Cell 事务返回后，外层适配器才观察调度器的完成信号，而在 Cell 中途提交的完成会在捕获结束后再检查一次；因此在 Web 路径中，文件/图形捕获和持久 Cell 记录会先于 Engine 接受完成而结束。
 
 R 没有 Host RPC，不能直接提交完成。一次 R 分析之后必须跟随一个 Python 提交 Cell，或后续唯一的 `finalize_response` 动作。
 
@@ -146,10 +159,11 @@ R 没有 Host RPC，不能直接提交完成。一次 R 分析之后必须跟随
 - 任何 R Cell；
 - 取消；
 - 安全拒绝；
-- 计划模式捕获；或
+- 计划模式捕获；
+- `no_progress` 停止；或
 - 达到 `max_turns`。
 
-取消和轮数耗尽都是没有完成记录的终止原因。这一区分可以防止 UI 将部分执行呈现为成功的科学结果。
+取消、`no_progress` 停止和轮数耗尽都是没有完成记录的终止原因。这一区分可以防止 UI 将部分执行呈现为成功的科学结果。
 
 ## 规范 Action Ledger
 
@@ -170,7 +184,9 @@ R 没有 Host RPC，不能直接提交完成。一次 R 分析之后必须跟随
 | 行为 | 状态 | 限制 |
 |---|---|---|
 | 路由优先级与首个完整 Cell 规则 | **契约 / 已实现** | 每个助手回复只有一个动作通道。 |
-| 唯一结构化完成 | **契约 / 已实现** | 无效或混合完成不代表完成。 |
+| 唯一结构化完成 | **契约 / 已实现** | 无效或混合完成不代表完成，与未运行的 Cell 一同发送的完成也不算。 |
+| Engine 拥有的 `run_cell` | **已实现** | 仅按上文所述提供；有效调用与围栏 Cell 的运行方式完全相同。 |
+| 无进展断路器 | **已实现** | 以 `no_progress` 停止陷入循环的一轮；软轮次预算只追加提示。 |
 | 规范原生结果 | **契约 / 已实现** | 按供应商顺序为每个声明生成一个结果。 |
 | 只读前缀并行 | **已实现** | 仅限类声明且资源兼容的调用；最大并发受限。 |
 | 旧版围栏 Tool 解析 | **仅兼容** | 为已保存提示词/旧客户端保留；不是公开推荐的界面。 |

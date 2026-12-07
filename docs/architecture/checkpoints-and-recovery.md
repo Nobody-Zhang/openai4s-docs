@@ -5,8 +5,8 @@ status: current
 audience:
   - contributors
   - operators
-verified_commit: a92e736
-last_verified: 2026-07-14
+verified_commit: d12ab264e
+last_verified: 2026-12-07
 owner: OpenAI4S maintainers
 ---
 
@@ -34,7 +34,7 @@ separate commit domains throughout this sequence. See
 
 | Field | Purpose |
 |---|---|
-| History cursors | Inclusive Action Ledger and Cell boundaries plus the public-message boundary used by branch projection. |
+| History cursors | Inclusive Action Ledger and Cell boundaries, the public-message boundary used by branch projection, and an Auto Mode event cursor (zero for checkpoints taken before Auto Mode existed). |
 | `workspace_tree_id` | SHA-256 identity of a Workspace CAS tree manifest. |
 | `artifact_versions` | Version identities that should become logical Artifact heads. |
 | `environment_pins` | Selected Python/R environment names for future workers. |
@@ -79,6 +79,10 @@ window. This is not a cross-process or database/filesystem transaction: a
 database failure can leave unreferenced content-addressed blobs or a tree
 manifest, and an unsupported second daemon is not coordinated by this lock.
 
+Capture opens each file without following a final symlink and compares the
+opened file with the entry it listed, so a file swapped for a link between the
+listing and the read is skipped rather than captured with daemon privileges.
+
 Restore first computes a three-way preview:
 
 - **target** — the requested checkpoint tree;
@@ -89,10 +93,12 @@ Managed files changed since the baseline become conflicts. New untracked files
 are preserved. Files present in the baseline but intentionally absent from the
 target are deleted only when they have not changed externally.
 
-Each restored file is written to a sibling temporary file, flushed, and
-published with `os.replace`; replacement of one file is atomic. The tree as a
-whole is not atomic: writes happen sequentially, then deletions. A process
-failure can therefore leave a partially materialized tree.
+Each restored file is written to a new temporary file inside its folder,
+flushed, and renamed over the name inside that folder; folders are opened below
+the workspace without following links, and deletions use the same no-follow
+folder handles. Replacement of one file is atomic. The tree as a whole is not
+atomic: writes happen sequentially, then deletions. A process failure can
+therefore leave a partially materialized tree.
 
 ## Checkpoint creation boundaries
 
@@ -105,7 +111,11 @@ existing checkpoint.
 Automatic checkpointing is best-effort. Failure to capture a source-bound
 checkpoint does not retroactively fail the already completed message or Cell.
 Forking from that exact UI boundary then fails closed because no matching
-checkpoint identity exists; OpenAI4S does not guess a nearby state.
+checkpoint identity exists; OpenAI4S does not guess a nearby state. Forking
+from just before a user message uses the message checkpoint's parent only when
+the rows prove it is that boundary (same branch and workspace tree, same
+action, Cell, and Auto Mode cursors, and a message cursor that stops at the
+message); otherwise the fork is refused rather than including the message.
 
 The Workspace CAS capture precedes SQLite publication:
 
@@ -139,29 +149,43 @@ points to its parent's immutable checkpoint and is inactive/view-only until
 activation. Failure after materialization but before SQLite insertion can leave
 an orphan branch workspace; it does not create an active branch.
 
+Deleting a branch writes only a tombstone (`deleted_at`). The main line and the
+currently selected branch cannot be deleted. The deleted branch leaves branch
+lists and can no longer be activated, but its checkpoints, messages, Cells,
+Artifact versions, and workspace directory remain, because a branch forked
+from it projects them as its own prefix.
+
 ### Revert and continue
 
 Revert does not delete history or move a branch head backward. It appends new
 records:
 
 1. preview the target tree against the current checkpoint tree;
-2. capture an **undo checkpoint** of the current state, advancing the head;
-3. preview again to close the edit race;
-4. apply the target workspace tree;
-5. append a **revert checkpoint** containing the target cursors and state, with
+2. publish a durable session-wide revert barrier before any workspace change;
+3. capture an **undo checkpoint** of the current state, advancing the head;
+4. preview again to close the edit race;
+5. apply the target workspace tree;
+6. append a **revert checkpoint** containing the target cursors and state, with
    a history-projection descriptor telling readers where new physical rows
-   resume;
-6. transactionally activate the revert checkpoint's SQLite projections;
-7. stop existing kernels and require namespace recovery before more live work.
+   resume; the same SQLite transaction marks any active Auto Mode run on the
+   branch abandoned;
+7. transactionally activate the revert checkpoint's SQLite projections;
+8. stop existing kernels and require namespace recovery before more live work.
 
 The abandoned message, Action Ledger, and Cell rows remain physically present
 for audit. Branch-aware readers show the target prefix followed by work written
 after the new continuation boundary.
 
 The undo checkpoint is intentionally published before target bytes are
-applied. If later stages fail, it is the durable recovery point for the prior
-state. The live workspace may nevertheless need to be rematerialized from that
-head because the multi-file target restore is not globally atomic.
+applied. If a stage fails before the revert checkpoint commits, the service
+compensates the workspace back to the undo tree; the revert checkpoint is the
+commit point, and a committed head is never compensated. The barrier stays set
+until the operation is resolved. If the process dies mid-revert, the next write
+to that session first reconciles the barrier from the branch head and the CAS
+trees: an unfinished preparation is cancelled, and otherwise the head decides
+whether to compensate to the undo state or finish the target. Anything it
+cannot prove keeps a fail-closed `recovery_required` barrier, and session writes
+are refused with HTTP 423 (view-only) until recovery resolves it.
 
 ### Branch activation
 
@@ -197,8 +221,15 @@ mean that a usable kernel exists.
 
 For current local checkpoints, `checkpoint_state_snapshots` stores canonical
 JSON plus a SHA-256 digest for plans, review steps and annotations, review
-settings, and project memories. Activation verifies and restores this snapshot
-inside the same SQLite transaction as the other checkpoint projections.
+settings, and project memories with their review state. Activation verifies and
+restores this snapshot inside the same SQLite transaction as the other
+checkpoint projections.
+
+Project memories are shared by every session in the project, so a restore does
+not write the whole memory snapshot back. It undoes only memory changes that
+are provably this session's own since the snapshot. A memory that another
+session or a person changed, moved to another scope, or deleted, and a memory
+that is currently forgotten, is left as it is and counted as `left_as_is`.
 
 Compatibility is deliberately conservative:
 
@@ -284,22 +315,30 @@ The public recovery actions are:
 
 - `restore` — attempt the selected checkpoint recipe;
 - `retry` — repeat a restorable partial/failed attempt under a new recovery ID;
-- `inspect_log` — read the bounded recovery journal;
-- `continue_view_only` — use durable projections without claiming a live
-  namespace;
 - `restart_fresh` — after explicit confirmation, publish an intentionally
-  empty fresh namespace rather than claiming restoration.
+  empty fresh namespace rather than claiming restoration. It is disabled while
+  an unresolved revert barrier requires an explicit restore or reconciliation.
 
-Imported/quarantined sessions allow only an explicitly confirmed fresh restart
-to establish a trusted runtime.
+All actions are disabled while the session's newest recovery attempt is still
+running. The bounded recovery journal is shown with the recovery state rather
+than offered as an action, and a session waiting for recovery stays view-only
+until someone recovers it. Imported/quarantined sessions allow only an
+explicitly confirmed fresh restart to establish a trusted runtime.
 
 ## Restart reconciliation
 
-On daemon startup, kernel generations left `active` or `busy` by an older daemon
-instance are marked `abandoned`, and incomplete execution attempts are closed
-as abandoned. OpenAI4S never attaches to an unknown surviving process or infers
-that its memory is valid. A later usable namespace must come from verified
-recovery or an explicitly fresh restart.
+On daemon startup, kernel generations left in a live state (`starting`,
+`bootstrapping`, `active`, `busy`, or `recovering`) by an older daemon instance
+are marked `abandoned`, and incomplete execution attempts are closed as
+abandoned. A Cell the old daemon was still running is logged `interrupted` at
+the revision it reserved. Plans left executing are paused, Auto Mode runs left
+in a non-terminal phase are sealed with a terminal outcome (`review_unavailable`
+or `daemon_restart`) so nothing already committed runs again, and a recovery attempt whose newest journal event
+is a running phase ends as `failed` with reason `daemon_restart`, so retry and
+a fresh restart are offered. Workers that may still be running are recorded,
+not stopped or adopted. OpenAI4S never attaches to an unknown surviving process
+or infers that its memory is valid. A later usable namespace must come from
+verified recovery or an explicitly fresh restart.
 
 The owning modules are `openai4s/storage/snapshots.py`,
 `openai4s/storage/checkpoint_state.py`, `openai4s/storage/activation.py`,

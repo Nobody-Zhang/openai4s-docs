@@ -5,8 +5,8 @@ status: current
 audience:
   - contributors
   - operators
-verified_commit: a92e736
-last_verified: 2026-07-14
+verified_commit: d12ab264e
+last_verified: 2026-12-07
 owner: OpenAI4S maintainers
 ---
 
@@ -48,7 +48,7 @@ Canonical 页面包含：
 - `last_verified`
 - `owner`
 
-网站根路径描述 `main`。项目出现稳定 release tag 后，再把稳定发行版文档发布到带版本的路径。
+网站根路径描述 `main`，每个页面都注明最近一次核验所依据的源码提交。项目已发布 release tag（当前发行版为 v1.0.3），但本站不为每个发行版单独发布一套文档。
 
 ## 语言政策
 

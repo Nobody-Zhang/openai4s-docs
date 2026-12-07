@@ -3,8 +3,8 @@ title: Web 运行时
 description: Web 会话所有权、FIFO 票据、turn-lock 迁移、精确租约看门狗、Cell 事务顺序、WebSocket 事件和完成投影。
 status: current
 audience: [contributors, operators]
-verified_commit: a92e736
-last_verified: 2026-07-14
+verified_commit: d12ab264e
+last_verified: 2026-12-07
 owner: OpenAI4S maintainers
 ---
 
@@ -69,14 +69,14 @@ flowchart TD
 协议中立的 `SessionExecutionCoordinator` 为每个会话维护一个队列。每张票据包含：
 
 - 在该会话中全局唯一的 `execution_id`；
-- 所有者对，例如 `agent/job-id`、`user_repl/request-id`、`lifecycle/operation-id` 或 `recovery/operation-id`；
+- 所有者对，例如 `agent/job-id`、`user_repl/request-id`、`lifecycle/operation-id`、`recovery/operation-id` 或 `system/…`；
 - 可选的分支、语言、代际、资源和原因元数据；
 - 一个只读取消信号；以及
 - 一种状态：`queued`、`running`、`completed`、`failed` 或 `cancelled`。
 
-提交会把票据追加到会话队列；没有活跃票据时，将队首提升为运行状态。用户工作和 WebSocket 传递发生在协调器短时持有的条件锁之外，因此一个会话中的长时间 Cell 不会阻止另一会话接纳请求。
+提交会把票据追加到会话队列；没有活跃票据时，将队首提升为运行状态。每个会话的待处理队列有上限（默认 64 张票据）；超出上限的提交在提交时即被拒绝，而不是一直等待。某个 Agent 票据失败时，排在它后面的 Agent 票据会原位挂起，直到用户恢复队列（`POST /api/v1/frames/{fid}/execution-queue/resume`）才会被接纳。用户工作和 WebSocket 传递发生在协调器短时持有的条件锁之外，因此一个会话中的长时间 Cell 不会阻止另一会话接纳请求。
 
-`WebExecutionCoordinator` 额外提供面向浏览器的队列/执行事件，并将已接纳票据绑定到兼容性取消事件。执行 Cell 期间，它还会绑定一个冻结的 `KernelLease` 和精确中断函数。
+`WebExecutionCoordinator` 额外提供面向浏览器的队列/执行事件，并将已接纳票据绑定到兼容性取消事件。执行 Cell 期间，它还会绑定一个冻结的 `KernelLease` 和精确中断函数。它还在科学工作与完成之间投影一个 `finalizing` 状态；处于 `finalizing` 的票据不能再被取消或中断。
 
 ### 取消规则
 
@@ -105,7 +105,7 @@ Stop 还使用额外的 `admission_lock`、`stop_requested` 和 `stop_finished` 
 
 ## 精确租约看门狗
 
-每个科学 Cell 都会通过协议中立的看门狗，针对一个冻结的 `KernelLease` 运行。默认超时时间来自 `OPENAI4S_CELL_TIMEOUT`（未设置时为 900 秒）；有效值非正数或非有限数时禁用超时处理。
+每个科学 Cell 都会通过协议中立的看门狗，针对一个冻结的 `KernelLease` 运行。默认超时时间来自 `OPENAI4S_CELL_TIMEOUT`（未设置或不是数字时为 900 秒）；`0`、负数、`inf` 或 `nan` 禁用超时处理，过大的值会被截到一年。
 
 等待人工权限决策期间，看门狗会暂停消耗超时预算。取消仍然会中断暂停中的执行。如果 Cell 超过剩余预算或被取消，看门狗会执行以下阶梯：
 
@@ -114,7 +114,7 @@ Stop 还使用额外的 `admission_lock`、`stop_requested` 和 `stop_finished` 
 3. 如果工作进程能够展开，返回普通中断响应；
 4. 否则只终止该工作进程并再次等待；
 5. 读取线程退出时重启槽位；若读取线程仍然僵死，则分离/放弃槽位；以及
-6. 硬恢复后抛出 `TimeoutError`，明确报告命名空间已丢失。
+6. 抛出 `TimeoutError`（Cell 被取消时为取消错误），说明实际发生了什么：命名空间已被重置；重置后因引导失败而没有可用的替代进程；或者本守护进程根本无法重置该工作进程（例如从集群节点回连的工作进程，它可能仍在运行该 Cell）。
 
 看门狗重启后会重新运行 Python 引导程序。R 没有 Python sidecar 引导回调。完成信号、制品、SQLite 和 WebSocket 有意位于看门狗之外；它向 `CellExecutionService` 返回 Cell 结果或抛出异常。
 
@@ -124,22 +124,24 @@ Stop 还使用额外的 `admission_lock`、`stop_requested` 和 `stop_finished` 
 
 `CellExecutionService` 拥有正常 Web Cell 顺序。对于可见的流式 Agent 或开发者 REPL Cell：
 
-1. 递增会话的单调 Cell/状态修订号，并分配服务器 Cell ID。
-2. 在语言准备之前，分配持久执行尝试并将其标记。
-3. 准备所请求语言、获取其代际，并将该代际绑定到执行尝试。
-4. 发出 `notebook_cell_start` 和兼容活动事件。
-5. 对工作区取快照，保护当前制品版本，并运行智能体 Cell 安全门控。
-6. 通过看门狗执行；工作进程支持实时分块时，发出有界 `notebook_cell_chunk` stdout 事件。
-7. 标记已收到工作进程响应。
-8. 捕获工作区变更和 Python 图形；登记制品版本与捕获里程碑。
-9. 记录不可变 Cell，并结束持久执行尝试。
-10. 发出 `notebook_cell_finished`，其中包含有界临时输出、代际 ID、制品引用和遥测。
-11. 将观察返回给 `AgentEngine`。
+1. 获取会话的捕获租约；与之竞争的后台捕获会在任何 Cell ID、执行尝试或工作区副作用产生之前拒绝该 Cell。
+2. 递增会话的单调 Cell/状态修订号，并分配服务器 Cell ID。
+3. 在语言准备之前，分配持久执行尝试并将其标记。
+4. 运行 Skill 网络接纳中与沙箱姿态无关的那一半，使被拒绝 Skill 的引导代码永不执行（终止状态 `skill_network_refused`）。
+5. 准备所请求语言、获取其代际，并将该代际绑定到执行尝试。
+6. 发出 `notebook_cell_start` 和兼容活动事件。
+7. 对工作区取快照，保护当前制品版本，并运行智能体 Cell 安全门控；随后，若运行时不可用，或在 `allowlist` 出站模式下工作进程的沙箱无法证明阻断了原始网络，则拒绝该 Cell。
+8. 通过看门狗执行；工作进程支持实时分块时，发出有界 `notebook_cell_chunk` stdout 事件。
+9. 标记已收到工作进程响应。
+10. 捕获工作区变更和 Python 图形；登记制品版本与捕获里程碑。
+11. 记录不可变 Cell，并结束持久执行尝试。
+12. 发出 `notebook_cell_finished`，其中包含有界临时输出、代际 ID、制品引用和遥测。
+13. 将观察返回给 `AgentEngine`。
 
 该顺序明确保证以下真实性属性：
 
 - 即使工作进程启动或环境失败，仍会有持久执行尝试；
-- Agent 安全拒绝表示为带有 `safety_refused` 终止状态的未执行 Cell 事务；
+- Agent 安全拒绝、Skill 网络拒绝或出站边界拒绝都表示为带有各自终止状态（例如 `safety_refused`）的未执行 Cell 事务；
 - Python 提交能够完成外层运行之前，制品捕获与持久 Cell 记录已经结束；以及
 - 临时 WebSocket 输出可以受到限制，而不会截断已存储的工作进程结果。
 
@@ -161,7 +163,7 @@ Web 事件适配器将模型回复分为三个视图：
 
 Action Ledger 事件会先于相应临时 Web 投影持久化。如果没有模型文本解释动作，确定性叙述会提供进行中消息，而不暴露代码、原始参数或隐藏推理。非终止 Cell 结束后，确定性结果叙述只报告真实观察中可见的事实。
 
-这些投影是**已实现**的。WebSocket 重放窗口有界且仅在内存中；相对于完整事件日志，重连重放是**部分实现**。已完成的对话、Timeline、Notebook 和制品视图从持久 REST 投影重新加载。
+这些投影是**已实现**的。广播事件在每个根 frame 内带 `seq`；重连客户端发送 `since_seq` 与 `epoch`，当有界内存缓冲区已无法回溯或守护进程已重启时，`replay_begin` 报告 `gap: true`。因此相对于完整事件日志，重连重放仍是**部分实现**，但缺口会被检测到而不是悄无声息。已完成的对话、Timeline、Notebook 和制品视图从持久 REST 投影重新加载。
 
 ## 面向用户的完成投影
 
@@ -172,11 +174,12 @@ Action Ledger 事件会先于相应临时 Web 投影持久化。如果没有模�
 3. 将 `output`、`completion_bullets` 和这些实际变化的制品渲染成确定性最终消息；
 4. 避免重复动作前已经流式发送的摘要文本；
 5. 按顺序时间戳持久化每个可见助手文本块；
-6. 可选运行已配置的审阅器；
-7. 更新持久 frame 状态，并发出执行 `finalizing` 状态；
-8. 离开内部会话执行作用域；直接调用会在此完成其 FIFO 票据，而排队的 `MessageJob` 仍拥有外层票据；
-9. 发出历史终止 `frame_update`；以及
-10. 对于排队的 `MessageJob`，内部调用返回后立即完成外层 FIFO 票据。
+6. 发出执行 `finalizing` 状态；
+7. 适用自动审阅时（已完成的轮次运行过 Cell 或改动过文件），在轮次内打开审阅卡片并读取其证据；审阅结论在轮次结束后于后台到达，只有在会话未继续推进时才成为后续轮次；
+8. 更新持久 frame 状态；
+9. 离开内部会话执行作用域；直接调用会在此完成其 FIFO 票据，而排队的 `MessageJob` 仍拥有外层票据；
+10. 发出历史终止 `frame_update`；以及
+11. 对于排队的 `MessageJob`，内部调用返回后立即完成外层 FIFO 票据。
 
 对于可见科学 Cell，`notebook_cell_finished` 会先于控制返回 Engine，因而也先于最终完成消息。对于直接的仅完成 Cell，Notebook 生命周期会被有意隐藏，但其捕获和持久记录仍会在消息之前结束。
 
@@ -205,21 +208,21 @@ Action Ledger 事件会先于相应临时 Web 投影持久化。如果没有模�
 
 ## 运维控制
 
-- `OPENAI4S_NOTEBOOK_REPL=1` 启用开发者 Python/R 输入。关闭时，可变更 Notebook 内核路由会被拒绝；Notebook 仍是只读执行轨迹。
+- 手动 Notebook cell 默认关闭。设置 → 通用（`PUT /api/v1/notebook/settings`）可开启，`OPENAI4S_NOTEBOOK_REPL=1` 强制开启。关闭时，可变更 Notebook 内核路由会被拒绝；Notebook 仍是只读执行轨迹。
 - `OPENAI4S_CELL_TIMEOUT` 控制 Cell 看门狗，而不是整个智能体轮次时长。
-- `OPENAI4S_KERNEL_IDLE_TTL` 可选地仅在安全通过屏障阻塞检查后释放两个语言槽位。
+- `OPENAI4S_KERNEL_IDLE_TTL`（秒；未设置或为 `0` 时禁用）可选地仅在安全通过屏障阻塞检查后释放两个语言槽位。
 - 停止内核会保留持久会话内容，但清除实时命名空间。
-- 静态 UI 直接从 `openai4s/server/webui/` 提供；JavaScript 和 CSS 变更需要重新加载，而不需要构建步骤。
+- 工作台是提交在 `openai4s/server/webui/dist/` 中的 Vite 构建产物；`frontend/` 下的改动需要先运行 `npm run build`，守护进程才会提供它。`OPENAI4S_WEBUI=legacy` 改为提供冻结的 `app.js` 界面。
 
 ## 状态摘要
 
 | 区域 | 状态 | 边界 |
 |---|---|---|
-| 每会话 FIFO 票据 | **契约 / 已实现** | 每个会话一次接纳一个执行；不同会话相互独立。 |
+| 每会话 FIFO 票据 | **契约 / 已实现** | 每个会话一次接纳一个执行；队列深度有界；不同会话相互独立。 |
 | `turn_lock` 共存 | **已实现的兼容性约束** | 始终先接纳再加锁。 |
 | 精确票据与租约取消 | **契约 / 已实现** | 不会向其他排队/运行状态或过期代际泄漏信号。 |
-| 看门狗超时阶梯 | **已实现 / 操作系统信号尽力而为** | 硬恢复会清除命名空间。 |
+| 看门狗超时阶梯 | **已实现 / 操作系统信号尽力而为** | 硬恢复会报告命名空间是否真的被重置。 |
 | Cell 事务与持久尝试 | **已实现** | 执行尝试身份先于工作进程准备。 |
 | 健康轮次中的 WebSocket 顺序 | **已实现** | Cell finish 先于成功完成文本。终止 frame update 关闭响应路径；排队 MessageJob 的 execution-completed 事件可能在其外层票据退出时跟随。 |
-| 重连重放 | **部分实现** | 有界实时缓冲区；持久视图分别重新加载。 |
+| 重连重放 | **部分实现** | 带每根 `seq`、`epoch` 与缺口检测的有界实时缓冲区；持久视图分别重新加载。 |
 | 任意命名空间恢复 | **部分实现 / 不作保证** | 文件与记录会保留；对象需要经验证的重建。 |
