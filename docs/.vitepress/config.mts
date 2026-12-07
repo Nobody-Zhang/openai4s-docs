@@ -197,8 +197,12 @@ export default defineConfig({
       md.renderer.rules.fence = (tokens, index, options, env, self) => {
         const token = tokens[index];
         if (token.info.trim() === "mermaid") {
+          // <pre> keeps the diagram's line breaks: Vue's template compiler
+          // condenses whitespace everywhere else, which joins every Mermaid
+          // statement onto one line and fails the parse. v-pre keeps Vue
+          // from reading `{{` inside a diagram as an interpolation.
           const source = md.utils.escapeHtml(token.content);
-          return `<div class="mermaid" role="img">${source}</div>`;
+          return `<pre class="mermaid" role="img" v-pre>${source}</pre>`;
         }
         return fallback(tokens, index, options, env, self);
       };
