@@ -2,11 +2,11 @@
 title: 部署
 description: 将公开静态文档与 OpenAI4S 工作台作为两个独立服务部署和运行。
 canonical: true
-last_verified: 2026-12-07
+last_verified: 2026-12-29
 verification: code-and-tests
 status: current
 audience: [operators, contributors]
-verified_commit: d12ab264e
+verified_commit: b8ae8e966
 owner: OpenAI4S maintainers
 ---
 
@@ -62,7 +62,7 @@ location /docs/ {
 
 ## 安装渠道
 
-每个发行版都通过以下渠道发布。桌面安装包与容器镜像自带 Python；PyPI 与源码安装使用主机上的 Python。
+每个发行版都通过以下渠道发布；当前发行版为 [1.0.5](https://github.com/PKU-YuanGroup/OpenAI4S/releases/tag/v1.0.5)。桌面安装包与容器镜像自带 Python；PyPI 与源码安装使用主机上的 Python。
 
 | 渠道 | 内容 | 运维说明 |
 |---|---|---|
@@ -70,7 +70,7 @@ location /docs/ {
 | Linux x86_64 tarball | 内嵌 Python 与科学计算栈的可迁移目录；`./OpenAI4S` 启动它，可选的 `install.sh` 只作用于当前用户 | 安装 bubblewrap，使 Cell 在沙箱中运行。arm64 Linux 使用 PyPI。 |
 | Windows x86_64 ZIP | 一个 Windows 启动器加上同一个 Linux tarball，安装并运行在 WSL2 内 | 需要 WSL2（基线为 Ubuntu 24.04）以及 bubblewrap 0.8.0 或更新版本。原生 Windows 会拒绝启动内核。 |
 | PyPI `openai4s` | 零依赖核心；`science` extra 增加科学计算栈 | Python 3.11 或更新版本。R 内核需要 conda 系列包管理器和 `openai4s setup`。 |
-| GHCR `ghcr.io/pku-yuangroup/openai4s` | linux/amd64 镜像：Debian-slim CPython 3.14、wheel 与 `science` extra | 固定使用发行版标签；见[容器与 Kubernetes](#容器与-kubernetes)。 |
+| GHCR `ghcr.io/pku-yuangroup/openai4s` | linux/amd64 镜像：Debian-slim CPython 3.14、wheel 与 `science` extra | 固定使用发行版标签 `1.0.5`；`latest` 会随后续发行版移动。见[容器与 Kubernetes](#容器与-kubernetes)。 |
 | 源码检出 | `git clone --recursive` 与 `./setup.sh` | Python 3.11 或更新版本以及 `uv`；见下文。 |
 
 产品仓库的[支持平台](https://github.com/PKU-YuanGroup/OpenAI4S/blob/main/docs/platforms.md)页面记录了各操作系统的支持等级以及各安装包在每个发行版上的验证情况。
@@ -177,7 +177,7 @@ docker run -d --name openai4s --platform linux/amd64 \
   -p 127.0.0.1:8760:8760 \
   -v openai4s-data:/data \
   -e OPENAI4S_SECRET_LLM_LLM_API_KEY="$OPENAI4S_LLM_API_KEY" \
-  ghcr.io/pku-yuangroup/openai4s:<release>
+  ghcr.io/pku-yuangroup/openai4s:1.0.5
 docker exec openai4s openai4s url
 ```
 
@@ -211,6 +211,7 @@ ssh -N -L 8760:127.0.0.1:8760 user@trusted-host
 - 绑定地址仍然是安全边界。团队模式只是增加了账户，并不会让守护进程可以安全暴露。请通过 SSH 隧道访问，或通过一个 TLS 反向代理访问：它转发到回环绑定，把 `Host` 改写为回环上游，并在 `OPENAI4S_TRUSTED_PROXY_ORIGINS` 中列出每个公开浏览器来源。
 - 团队模式的 Cell 必须运行在经过自检的 Seatbelt 或 bubblewrap 边界内，该边界会隐藏数据目录和其他成员的区域；在 Linux 上它们在 bubblewrap 下启动。如果无法建立该边界，即使是 `OPENAI4S_KERNEL_SANDBOX=auto` 也会拒绝该 Cell，`off` 同样被拒绝。团队模式的 Cell 没有网络。
 - 这隔离的是 OpenAI4S 管理的会话与个人数据，并不是针对同一 UID 恶意进程的隔离：当成员之间必须在主机文件系统层面相互隔离时，请使用不同的操作系统账户、容器或虚拟机。
+- 上传的文件，以及服务器保存的 DataPro 检索结果，只会进入该成员能控制的会话、该成员可以新建会话的项目，或共享的 `default` 项目。`default` 对每个成员开放，直到管理员为它指定成员，或有访客兑换了它的邀请；此后只有名单中的人和在其中拥有会话的人才能往里放文件。
 - 关联的本地项目文件夹只在独立的回环守护进程上可用，团队模式下不可用。
 
 `OPENAI4S_DATA_ROOTS` 可增加一个共享文件区，包含只读根目录和每个成员可写的根目录；`<data dir>/cluster.toml` 为 `openai4s cluster` 描述批处理调度器配置。内置的 Local 与 Slurm 后端会拒绝交互式会话放置（`409 remote_isolation_required`）。操作流程见产品仓库的[团队服务器指南](https://github.com/PKU-YuanGroup/OpenAI4S/blob/main/docs/team-server.md)。
@@ -237,13 +238,22 @@ ssh -N -L 8760:127.0.0.1:8760 user@trusted-host
 
 1. 记录当前源码修订版与运行时版本。
 2. 停止接收新工作，并干净地停止守护进程（`openai4s stop`，再用 `openai4s status` 确认）。
-3. 按[数据管理](data-management.md)中的说明，制作一份服务已停止状态下的完整数据目录备份，包括任何 `openai4s.db-wal` 或 `openai4s.db-journal` 文件。
+3. 按[数据管理](data-management.md)中的说明，制作一份服务已停止状态下的完整数据目录备份，包括任何 `openai4s.db-wal` 或 `openai4s.db-journal` 文件。如果数据目录是符号链接，请用 `cp -aH`：`cp -a` 只会复制链接本身。对于容器，先停止容器或把 Deployment 缩容到零，再备份卷。
 4. 准备新的发行目录及其独立虚拟环境。仍运行在 Python 3.10 上的 PyPI 或源码安装，需要用 Python 3.11 或更新版本新建环境。
 5. 运行离线测试；适用时运行发行制品检查；准备科学包与内核环境，并运行沙箱自检。
 6. 将 `current` 符号链接切换至新发行版，并启动守护进程。
 7. 验证 `/health`、适用的 Python/R 启动、沙箱状态、一个已有会话与 Artifact、一个新的纯工具轮次，以及一个科学 Cell。
 
-新进程打开数据库时，Store 会应用 schema migration。即使没有用户会话正在运行，也应把首次打开视为一次数据变更操作。当前 schema 版本为 52。迁移不会在 `PRAGMA integrity_check` 失败的数据库上运行，开始前会先复制数据库，失败时回滚，使数据库保持原版本。从 1.0.3 起，成功的升级会把这份副本作为 `openai4s.db.pre-upgrade.bak` 保留在数据库旁边，并替换先前的副本；从 schema 32 或更早版本升级时不保留副本。这份副本只包含数据库，不包含数据目录的其余部分，因此不能替代完整目录备份。各发行版迁移的内容见产品仓库的[升级说明](https://github.com/PKU-YuanGroup/OpenAI4S/blob/main/docs/upgrading.md)。
+新进程打开数据库时，Store 会应用 schema migration。即使没有用户会话正在运行，也应把首次打开视为一次数据变更操作。当前 schema 版本为 54；1.0.3 和 1.0.4 使用 52。迁移不会在 `PRAGMA integrity_check` 失败的数据库上运行，开始前会先复制数据库（从 schema 52 升级时复制为 `openai4s.db.v52.bak`），失败时回滚，使数据库保持原版本。从 1.0.3 起，成功的升级会把这份副本作为 `openai4s.db.pre-upgrade.bak` 保留在数据库旁边，并替换先前的副本；从 schema 32 或更早版本升级时不保留副本。这份副本只包含数据库，不包含数据目录的其余部分，因此不能替代完整目录备份。各发行版迁移的内容见产品仓库的[升级说明](https://github.com/PKU-YuanGroup/OpenAI4S/blob/main/docs/upgrading.md)。
+
+升级会保留会话的消息、文件和 Cell，但不保留变量：OpenAI4S 只会在这些 Cell 当时运行的那个版本中恢复变量。需要这些变量时，请重新运行相应的 Cell。
+
+1.0.5 修复了两处安全问题，两份公告都在产品仓库的[安全公告页](https://github.com/PKU-YuanGroup/OpenAI4S/security/advisories)上。升级到 1.0.5 时还需要注意以下几点：
+
+- **团队服务器。** 多人共用的服务器请升级：在 1.0.4 及更早的发行版中，已登录的成员可以把文件写进不属于自己的会话和项目，以及服务器数据目录中的其他位置。升级不会清除此前写进去的内容。相关公告说明了管理员该检查什么。
+- **他人提供的计算 provider。** 在 1.0.4 及更早的发行版中，沙箱 provider（`byoc:*`）的 helper 在它与守护进程共用的文件夹里留下的内容，守护进程会直接信任。他人提供的 provider，或它使用的某个包，可以在其中留下一个链接，守护进程随后就会读取或写入该链接指向的文件。如果安装过这样的 provider，请升级。OpenAI4S 自带的 provider 不会在那里留下链接。
+- **权限规则。** 在 1.0.4 及更早的发行版中，打开会话的另一个分支，会把该会话自己的权限规则换成那个分支最后一个检查点中保存的规则。升级不会纠正它们。请打开每个切换过分支的会话，在“设置 → 权限”的“本对话”一栏核对一遍。
+- **脚本。** `host.collect([])` 会立即返回空结果。沙箱 provider（`byoc:*`）的作业在自己的目录 `/work/<job_id>` 中启动，因此必须使用相对路径；超时的作业记录为 `timed_out`，而不是 `failed`。会话、分支或项目可能仍有远程作业在运行时，删除它会返回 `409 remote_jobs_running`，除非请求带有 `?leave_remote_jobs=1`。
 
 `openai4s update --check` 报告是否存在更新的发行版，`--apply` 会在 git 检出或通过 pip 安装的 wheel 上安装它；它从不重启守护进程。由 supervisor 管理、使用发行目录的部署应继续沿用上面的流程。
 
@@ -251,10 +261,11 @@ ssh -N -L 8760:127.0.0.1:8760 user@trusted-host
 
 如果验证失败：
 
-1. 停止新守护进程。
-2. 单独保留它的数据目录以便诊断。
-3. 恢复完整的升级前数据快照；不要将较旧的 SQLite 文件与较新的 Artifact/CAS/workspace 目录混合。
-4. 在任何程序打开恢复副本之前，将 `current` 切回匹配的上一代码发行版。
-5. 在回环地址上启动，并重新执行恢复验证清单。
+1. 趁新守护进程仍在运行，刷新沙箱 provider（`byoc:*`）未结束的作业，并取消仍在运行的作业。快照中没有在它之后提交的作业，而这些作业的沙箱会继续计费。
+2. 停止新守护进程。
+3. 单独保留它的数据目录以便诊断；升级之后创建的内容只存在于这份目录中。如果数据目录是符号链接，请保留链接，改为重命名它指向的目录。
+4. 在同一真实路径上恢复完整的升级前数据快照；已保存的凭据和远程作业与该路径绑定。不要将较旧的 SQLite 文件与较新的 Artifact/CAS/workspace 目录混合。
+5. 在任何程序打开恢复副本之前，将 `current` 切回匹配的上一代码发行版。
+6. 在回环地址上启动，并重新执行恢复验证清单。
 
-系统不提供通用 down-migration 契约。0.3.0 及之后的发行版遇到更新 schema 的数据库时，会在写入任何内容之前以 `future_schema` 拒绝；因此只切换代码、继续使用已经由更新版本迁移过的数据库会以失败关闭，不是回滚方案。
+系统不提供通用 down-migration 契约。0.3.0 及之后的发行版遇到更新 schema 的数据库时，会在写入任何内容之前以 `future_schema` 拒绝；例如，1.0.4 会拒绝已由 1.0.5 迁移过的数据库。因此只切换代码、继续使用已经由更新版本迁移过的数据库会以失败关闭，不是回滚方案。

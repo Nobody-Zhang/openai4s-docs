@@ -2,11 +2,11 @@
 title: 安全架构
 description: OpenAI4S 的信任边界、强制控制、heuristic 筛查器、失败模式与安全访问假设。
 canonical: true
-last_verified: 2026-12-07
+last_verified: 2026-12-29
 verification: code-and-tests
 status: current
 audience: [operators, contributors, users]
-verified_commit: d12ab264e
+verified_commit: b8ae8e966
 owner: OpenAI4S maintainers
 ---
 
@@ -89,15 +89,19 @@ ssh -N -L 8760:127.0.0.1:8760 user@trusted-host
 
 接受 worker 前，它会真实探测 workspace write、private-temp write、outside-write denial，以及配置后 raw-network denial。强制沙箱为解释器所需而大范围允许 Host read，同时对 OpenAI4S database、access token、worker-bootstrap secret、share 与 cluster 凭据目录（同时覆盖所配置的数据目录和默认的 `~/.openai4s`）、checkout `.env`、`~/.ssh`、`.netrc` 和 `.pgpass` 实施定向 read denial。写入被限制到 Session workspace 与 private temp。Linux 使用 read-only root bind、选定 read mask 与 private network namespace；单用户策略有意保留 Host PID namespace，团队模式与 WSL 策略则额外使用私有 PID namespace。Seatbelt 实施明确的 write/network policy 与定向 read denial，并在 macOS 上拒绝读取其他进程的参数与环境变量。
 
+在 Linux 上，Cell 启动时已经存在的上述每个数据目录，在它看来都是一个空层，只把其中不含凭据的条目挂回，因此之后才写入那里的凭据同样读不到。Cell 启动之后才出现在数据目录顶层的条目，要等 kernel 重启后才看得到。在 macOS 上，读取拒绝还覆盖 daemon 与计算 provider 的 helper 交换文件所用的目录。这些目录按名称识别，所以 Cell 也无法创建这样的目录，那里的 Cell 内部不能运行任何 `byoc:*` provider；`host.compute` 不受影响，因为它的 helper 由 daemon 自己启动。本地 kernel、dynamic tool 或软件包预装的 workspace 如果是某个数据目录的 `cluster-workspaces` 或 `shares` 文件夹，或位于其下，会以 `SandboxConfigurationError` 被拒绝。
+
 `OPENAI4S_KERNEL_SANDBOX` 接受：
 
 - `auto`——成功测试后强制使用，否则发出警告并报告 unavailable，同时继续无沙箱运行；
 - `enforce`——worker 启动前 fail-closed；
 - `off`——明确关闭并报告该边界。
 
+该变量取其他任何值，或 `OPENAI4S_KERNEL_ALLOW_RAW_NETWORK` 取无法识别的值时，kernel 不会启动。
+
 团队模式的本地 Cell 更严格：它的 Session 读取策略是授权边界，因此 `auto` 不得降级，`off` 会被拒绝，缺少后端或自检失败都会阻止 Cell 启动。该策略还会隐藏整个数据目录、其他成员的区域以及残留的同级 kernel 临时目录，只重新暴露当前 workspace、私有临时目录和该 Session 所需的精确只读输入。
 
-`OPENAI4S_KERNEL_ALLOW_RAW_NETWORK=1` 是 Host 全局兼容 override，不应在常规部署中启用。沙箱状态属于一个精确 worker generation；Python/R worker 实际运行测试前保持 `not_started`。
+`OPENAI4S_KERNEL_ALLOW_RAW_NETWORK=1` 是 Host 全局兼容 override，不应在常规部署中启用。沙箱状态属于一个精确 worker generation；Python/R worker 实际运行测试前保持 `not_started`。Security 面板显示运行中的 kernel 实测到的结果。Diagnostics 页面显示新的本地 kernel 预计具有怎样的网络，并在当前设置下没有任何 Cell 能运行时说明这一点。
 
 这是进程 containment layer，不是 VM、seccomp policy 或 tenant boundary。Host-side service 与 local compute job 位于其外部。
 
@@ -113,9 +117,11 @@ Permission broker 依据 SQLite-backed rule 处理有风险的 action：
 - `deny`：返回可恢复错误；
 - `ask`：持久化 decision request，并等待人工响应或超时。
 
-没有 browser subscriber 时绝不会悄然批准。除非显式设置 `OPENAI4S_UNATTENDED_APPROVAL=allow`，headless execution 默认 deny。Conversation/project/global rule 会持久保留；宽泛 wildcard rule 会扩大后续 authority。审批卡默认选择 `once`。
+没有 browser subscriber 时绝不会悄然批准。除非显式设置 `OPENAI4S_UNATTENDED_APPROVAL=allow`，headless execution 默认 deny。Conversation/project/global rule 会持久保留；宽泛 wildcard rule 会扩大后续 authority。切换分支不会改动会话自己的规则；revert 到某个 checkpoint 或撤销该 revert，会恢复当时的规则。审批卡默认选择 `once`。
 
-安装软件包每次都会询问。`env_setup` 或 `host.env.create` 的审批卡，以及安装软件包的 `bash` 模式，只提供 `once`；无法为它们保存 allow rule，已有的此类规则也会被忽略。安装只接受索引中的包名（可带 extras 与版本约束，不接受路径、URL 或直接引用），会固定已安装的包版本，并在 Session kernel 自己的解释器中、OS kernel sandbox 之外、以清理后的环境运行。
+为 `bash` 保存的通配 allow（全部放行的 `*` 除外）只对 shell 会当作一条简单命令运行的命令生效。这项检查读的是命令文本，读不到脚本或代码运行时做的事，因此对会运行代码的命令（例如 `python3 *`）的 allow，等于放行这段代码做的一切。
+
+安装软件包每次都会询问。`env_setup` 或 `host.env.create` 的审批卡，以及安装软件包的 `bash` 模式，只提供 `once`；无法为它们保存 allow rule，已有的此类规则也会被忽略。无论命令中的词怎样加引号，安装都会被识别，已保存的 `pip *` 也不会替它放行。通过 `env_setup` 或 `host.env.create` 进行的安装只接受索引中的包名（可带 extras 与版本约束，不接受路径、URL 或直接引用），会固定已安装的包版本，并在 Session kernel 自己的解释器中、OS kernel sandbox 之外、以清理后的环境运行。
 
 持久化 request 并不是 execution replay。实时 decision 可恢复精确的 blocked call。Daemon 重启后，批准仍存在的 request 只会记录旧操作未执行，并要求显式 fresh continuation/replan。仅用于重启恢复的 `once` grant 会精确匹配、15 分钟后过期，并且只由匹配的新 action 消费。存储的 approval payload 绝不会作为参数 replay。
 
@@ -166,7 +172,7 @@ Agent 可以通过 `host.query` 发起只读 query，但 Store 会拒绝 write �
 
 `host.credentials.set(name, value)` 仅将明文存放在 in-memory vault。Credential get/list call 不写入 Host-call log；set argument 会脱敏；replay recording 跳过 set。其他用户内容仍可能含 secret，因此应根据内容保护 database、log、workspace、Artifact、compaction history、导出 Notebook 与 portable Session package。
 
-默认 Notebook 是只读 execution trace。手动单元格是 Settings → General 中的开关，默认关闭并保存在 settings 中；`OPENAI4S_NOTEBOOK_REPL=1` 会强制开启。团队模式下只有管理员可以修改该开关。开关关闭时，变更型 `kernel/*` route 返回 403。Agent 与 user execution 仍共享精确 FIFO ownership 与 cancellation，但启用手动单元格会扩大可提交代码的主体范围。
+默认 Notebook 是只读 execution trace。手动单元格是 Settings → General 中的开关，默认关闭并保存在 settings 中；`OPENAI4S_NOTEBOOK_REPL=1` 会强制开启。团队模式下只有管理员可以修改该开关。开关关闭时，`kernel/*` 中的 `execute`、`restart`、`stop`、`start` 与 `interrupt` route 返回 403；`kernel/install` 与 `kernel/env` 仍可使用。Agent 与 user execution 仍共享精确 FIFO ownership 与 cancellation，但启用手动单元格会扩大可提交代码的主体范围。
 
 ## 远程计算边界 {#remote-compute-boundaries}
 
@@ -181,19 +187,21 @@ Credential 本身不会放进 helper environment。Helper 内部的清理是**�
 
 `OPENAI4S_COMPUTE_CONFINEMENT`（默认 `auto`）在 Seatbelt 或 bubblewrap 中运行 helper：用户 home 目录不可访问，写入限制在作业的 stage 目录，macOS 上还拒绝 keychain 服务。网络有意不隔离，因为调用 provider API 正是 helper 的工作。在无法建立边界的情况下，`enforce` 拒绝每个 `byoc:*` 操作，`auto` 可见地降级，`off` 跳过包装。
 
+Docker 可以为任何与它通信的程序挂载 home 目录。因此在 Linux 上，它的默认 socket 对 helper 隐藏；在 macOS 上，只有内置 NVIDIA provider 的 helper 能连接它。需要 Docker 的自有 provider 可以使用监听 TCP 的 Docker daemon，或在没有该边界（`off`）的情况下运行。Provider 在与 daemon 共享的目录中留下的链接，或用来顶替该目录的链接，daemon 和下一个 helper 都不会跟随。
+
 Remote capability registry 保存 SSH alias 与 service metadata，不保存 private key。`host.fold` 和 `host.score_mutations` 在 service 不存在或没有可解析结果时返回错误；不会合成 scientific output。Capability registration probe 目前只证明 path/executable check，而不证明科学正确性或持续服务健康。
 
 ## 团队模式与会话分享
 
 ### 团队模式
 
-团队模式（`OPENAI4S_TEAM_MODE=1`，默认关闭）增加带角色的账户、按 Session 的所有权与 project 或 private 可见性，以及 `/login` 页面，其会话 cookie 在浏览器中取代机器 token。对无权查看该 Session 的调用者，以 frame 和 Artifact 寻址的 route 返回 404；所有者级生命周期变更是独立于读取权限的检查。成员个人的 LLM key 只发送到该 provider 注册的 HTTPS 非本地端点；否则使用配置自身的凭据。团队 kernel 运行在上文所述更严格的沙箱策略下，且没有 egress proxy。
+团队模式（`OPENAI4S_TEAM_MODE=1`，默认关闭）增加带角色的账户、按 Session 的所有权与 project 或 private 可见性，以及 `/login` 页面，其会话 cookie 在浏览器中取代机器 token。对无权查看该 Session 的调用者，以 frame 和 Artifact 寻址的 route 返回 404；所有者级生命周期变更是独立于读取权限的检查。上传、服务器保存的 DataPro 结果以及批注，按请求正文中指明的对象检查。成员只能把文件放入自己控制的 Session、自己可以在其中创建 Session 的 project，或共享的 `default` project；批注只能加在自己有权查看的 Session 的文件上。其他情况一律拒绝：对无权查看的对象返回 404，对只能读取的 Session 返回 403 `owner_only`。`default` 对每个成员开放，直到管理员在其中列出成员，或有访客兑换了它的邀请；此后它只接受已列出的成员以及在其中拥有 Session 的人放入文件。成员个人的 LLM key 只发送到该 provider 注册的 HTTPS 非本地端点；否则使用配置自身的凭据。团队 kernel 运行在上文所述更严格的沙箱策略下，且没有 egress proxy。
 
 团队模式不会让 daemon 变得可以安全暴露。保持回环绑定，通过 SSH 隧道或 TLS 反向代理访问：代理需把 `Host` 改写为回环上游，并把外部 origin 列入 `OPENAI4S_TRUSTED_PROXY_ORIGINS`。成员之间互相敌对时，请使用独立的操作系统账户、容器或虚拟机：受管根目录之外、daemon 账户可读的普通文件对 Cell 仍然可读。
 
 ### 会话分享
 
-会话分享（`openai4s share`，默认关闭）通过运维者自己运行的 relay 发布只读快照；daemon 通过 WSS 主动外连，从不绑定公网端口。访问者只能读到分享时由 Session-package 导出流水线捕获的字节，其 secret scan 会让发布 fail-closed。快照包含当前分支，不包含 checkpoint、已保存的 memory、permission 或 capability state、API key 或活动 kernel，分享界面也不代理任何 Gateway route。链接是持有即可访问的凭据，relay 能看到明文，publisher token 不授予访问本地 daemon 的能力。导入的分享在显式全新重启之前保持隔离和只读。
+会话分享（`openai4s share`，默认关闭）通过运维者自己运行的 relay 发布只读快照；daemon 通过 WSS 主动外连，从不绑定公网端口。访问者只能读到分享时由 Session-package 导出流水线捕获的字节，其 secret scan 会让发布 fail-closed。快照包含当前分支，不包含 checkpoint、已保存的 memory、permission 或 capability state、API key 或活动 kernel，分享界面也不代理任何 Gateway route。链接是持有即可访问的凭据，relay 能看到明文，publisher token 不授予访问本地 daemon 的能力。设有有效期的分享一到期就停止提供。导入的分享在显式全新重启之前保持隔离和只读。
 
 ## 已知安全限制
 

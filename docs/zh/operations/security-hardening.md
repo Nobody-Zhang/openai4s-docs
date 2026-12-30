@@ -2,11 +2,11 @@
 title: 安全加固
 description: 面向运维人员的账户隔离、网络暴露、内核沙箱、权限、Secret 与审计检查清单。
 canonical: true
-last_verified: 2026-12-07
+last_verified: 2026-12-29
 verification: code-and-tests
 status: current
 audience: [operators, contributors]
-verified_commit: d12ab264e
+verified_commit: b8ae8e966
 owner: OpenAI4S maintainers
 ---
 
@@ -69,7 +69,7 @@ ssh -N -L 8760:127.0.0.1:8760 user@trusted-host
 
 ## 必要时强制启用内核沙箱
 
-`OPENAI4S_KERNEL_SANDBOX` 有三种模式：
+`OPENAI4S_KERNEL_SANDBOX` 有三种模式。取其他任何值时，所有 kernel 都不会启动。
 
 | 模式 | 行为 |
 |---|---|
@@ -79,7 +79,7 @@ ssh -N -L 8760:127.0.0.1:8760 user@trusted-host
 
 对于无人值守或远程可信主机服务，请使用 `enforce`。在 Linux 上安装 `bubblewrap`，并确认 user namespace/container 限制允许它完成真实自检；在 macOS 上，应在与服务完全相同的上下文中验证 `sandbox-exec`。开发者 shell 中测试通过，不代表受 supervisor 限制的服务也能启动沙箱。
 
-沙箱状态属于每个已启动的 Python/R generation。两种语言均未运行前，工作台会正确报告 `not_started`。部署后，以及修改操作系统、service unit、interpreter 或 mount layout 后，应实际运行每一种启用的语言。
+沙箱状态属于每个已启动的 Python/R generation。两种语言均未运行前，工作台会正确报告 `not_started`。Diagnostics 页面显示新的本地 kernel 预计具有怎样的网络，并在当前设置下没有任何 Cell 能运行时说明这一点，但它不会运行自检。部署后，以及修改操作系统、service unit、interpreter 或 mount layout 后，应实际运行每一种启用的语言。
 
 当前边界有意保持以下限制：
 
@@ -110,7 +110,9 @@ Egress 策略并不是透明网络防火墙：
 
 - 除非操作员明确需要任意手动 Python/R 输入，否则保持 Notebook 手动单元格关闭（Settings → General 中的开关，默认关闭）。`OPENAI4S_NOTEBOOK_REPL=1` 会强制开启；设为 `0` 并不能锁定为关闭。团队模式下只有管理员可以修改该开关。启用后，用户 Cell 会绕过 agent code classifier，但仍使用 execution queue、worker sandbox 和 audit path。
 - 让无人值守审批保持 deny/pending。设置 `OPENAI4S_UNATTENDED_APPROVAL=allow` 会把无人答复的风险门禁变成自动批准，应视为高风险例外。
-- 优先使用 `once` 或 project-scoped approval。定期检查 conversation/project/global rule，并移除宽泛 wildcard rule。
+- 优先使用 `once` 或 project-scoped approval。定期检查 conversation/project/global rule，并移除宽泛 wildcard rule。对会运行代码的命令（例如 `python3 *`）的通配 allow，等于放行这段代码做的一切。
+- 从 1.0.4 或更早版本升级后，打开每个有人切换过分支的 Session，在 Settings → Permissions 的“本对话”（This conversation）一栏核对一遍。在 1.0.4 及更早版本中，切换分支会把该 Session 自己的规则换成那个分支最后一个 checkpoint 中保存的规则，升级不会纠正已经被换掉的规则。
+- 在团队模式下，每个成员都可以把文件放入共享的 `default` project，直到管理员在其中列出成员，或有访客兑换了它的邀请。如果这个范围过宽，请在其中列出成员。
 - 软件包安装每次都会询问，且无法被记住。请阅读每张审批卡：安装以 daemon user 身份、在 kernel sandbox 之外、写入卡片所指明的环境。
 - 重启后的批准不会执行已保存的参数。系统会记录被中断的操作未执行，并要求显式 continue/replan。运维上应保留该行为；不要构建把审批当作 replay 的自动化。
 - 远程计算 submission、connector call、文件变更、dynamic tool 以及 package/environment 变更，应使用比只读发现更窄的 target。当前 remote-compute 覆盖并不完整：`compute_submit` 需要 approval，result/cancel/close 不会再次请求 approval，而 legacy direct SSH/SCP helper 不进入 Tool permission gate，尽管 agent 指定的 alias 必须已注册或存在于 `~/.ssh/config` 中。对这些路径，应把 daemon account 及其 SSH identity 视为实际安全边界。
@@ -155,7 +157,7 @@ Egress 策略并不是透明网络防火墙：
 - 待处理审批、宽泛长期规则与运行时网络授权；
 - 已启用的用户 Skill、dynamic tool、connector 与 remote capability；
 - 数据目录下的非预期文件或权限变化；
-- 未完成的 `host.compute` job；job 记录是持久化的，重启后的 manager 会重新加载它们，但这不是 scheduler，预热的 provider sandbox 也不会保留。
+- 未完成的 `host.compute` job 及其租用的 sandbox。Job 记录是持久化的，重启后的 manager 会重新加载它们，但这不是 scheduler。重启后不会再使用预热的 provider sandbox，删除 Session、分支或 project 也不会停止其中的 job，因此两者都可能留下仍在运行、可能计费的 sandbox。
 
 `<data_dir>/logs/events.log`（由 `openai4s logs` 显示）记录模型调用尝试、工具错误、审批等待、kernel 启动与退出，以及每个按主机记录的 kernel egress 判定，不含 prompt、命令、路径或 key。`openai4s diagnostics` 会写出不含数据库的脱敏支持包。Action Timeline 是经过限量和脱敏的用户投影，不是完整 raw audit database。需要取证完整性时，应按事件保留策略保存整个数据目录与服务日志。
 

@@ -4,14 +4,14 @@ description: Implemented browser workbench behavior and its explicit runtime lim
 outline: deep
 status: current
 audience: [contributors, operators, users]
-verified_commit: d12ab264e
-last_verified: 2026-12-07
+verified_commit: b8ae8e966
+last_verified: 2026-12-29
 owner: OpenAI4S maintainers
 ---
 
 # The web app
 
-> Verified against repository revision `d12ab264e` on 2026-12-07.
+> Verified against repository revision `b8ae8e966` on 2026-12-29.
 
 `openai4s serve` starts a pure-stdlib scientific workbench at
 `http://127.0.0.1:8760/`: `http.server`, a hand-rolled WebSocket, and the
@@ -26,7 +26,9 @@ every bind; `openai4s url` prints a sign-in link.
 
 - **Projects and sessions** — folder/date grouping, deep links, session search,
   command palette, rename/delete, and background turns that survive a closed
-  tab.
+  tab. While remote jobs may still run in a session, a branch, or a project, the
+  page asks a second time before it deletes it and says how to stop them: a
+  deletion does not stop a remote job.
 - **Local project folders** — a project can be bound to an existing directory
   (New project / Project settings → Local folder → Browse), and **Project
   files** browses it and previews text files. The agent can list, search, and
@@ -47,10 +49,13 @@ every bind; `openai4s url` prints a sign-in link.
   images, CSV/TSV tables, Markdown/text, HTML/PDF previews, and 3D molecular
   structures through vendored 3Dmol. Restore verifies a trusted immutable
   snapshot and appends a fresh version plus source→restored lineage; it never
-  moves the Artifact head back onto an old row. Completion links name the exact
-  version the turn produced (`/api/v1/artifacts/versions/{version_id}`); that
-  route serves only verified snapshot bytes, so a version without a snapshot
-  reads as unavailable instead of showing the live file.
+  moves the Artifact head back onto an old row. While a turn, a Cell, or a
+  background job holds the session's files, the server refuses a save; the
+  editor says so and keeps the draft open, and you can save it again afterwards.
+  Completion links name the exact version the turn produced
+  (`/api/v1/artifacts/versions/{version_id}`); that route serves only verified
+  snapshot bytes, so a version without a snapshot reads as unavailable instead
+  of showing the live file.
 - **Interactive HTML previews on loopback** — the workbench requests a signed,
   expiring grant and runs a report on the other loopback hostname at the
   daemon's port. Unsupported deployments and refused grants fall back to the
@@ -77,9 +82,11 @@ every bind; `openai4s url` prints a sign-in link.
   and finalization, plus a Recovery card with restore/retry/fresh-restart action
   availability and a Branch panel with checkpoint fork/activate/revert/undo
   controls. Branch activation is an explicit FIFO lifecycle mutation: it stops
-  the old runtime, atomically publishes the selected checkpoint side-state, and
-  reports `Active`, `Partial`, or `Failed` recovery instead of pretending that
-  arbitrary memory survived. Context, child-agent, and Sandbox containers remain separate. Permission
+  the old runtime, keeps the branch it leaves in an internal checkpoint,
+  atomically publishes the selected checkpoint side-state, and reports `Active`,
+  `Partial`, or `Failed` recovery instead of pretending that arbitrary memory
+  survived. The files of a branch are what is in its folder, so coming back
+  finds them as they were left. Context, child-agent, and Sandbox containers remain separate. Permission
   waits still use their existing interactive prompt rather than a persisted
   Timeline card. The frontend starts
   from the latest 500 actions, can explicitly load earlier 500-action pages,
@@ -121,9 +128,20 @@ branch/revision placeholders, owner/queue, and states such as
 corresponding projections are available.
 
 Stopping/restarting a kernel preserves messages, Cell history, workspace files,
-and Artifact versions, but not arbitrary in-memory objects. A daemon restart
-must not be described as namespace recovery unless the verified recovery
-pipeline actually rebuilds and validates that state.
+and Artifact versions, but not arbitrary in-memory objects. Stopping it, in the
+Notebook or in the Compute panel, also cancels the messages and Cells waiting in
+the session's queue; they do not run after a new start. The question before it
+says so, and the message after it says how many were cancelled.
+
+A daemon restart must not be described as namespace recovery unless the verified
+recovery pipeline actually rebuilds and validates that state. Variables come
+back only by running recorded Cells again. When one of those Cells read a file
+that was changed, renamed, or deleted since, or would open other files now, the
+variables of its language do not come back; the page names the variables and the
+files.
+
+A background Cell (`host.exec_background`) is listed in the Notebook of the
+branch on which it ran, and of each branch made from that one later.
 
 ## Session-domain feature status
 
@@ -134,9 +152,9 @@ product affordances remain intentionally partial:
 |---|---|
 | Action Ledger and safe Timeline projection | Backend, redacted max-500 latest/older/newer REST windows, UI cards, and an explicit “load earlier actions” control are implemented. Completed recent history reloads from REST; there is no separate durable per-action WS backlog. |
 | Durable approval after daemon restart | Pending cards reload directly from SQLite without starting a kernel/runtime. A live decision resumes its exact blocked call; a post-restart approval never replays stored arguments, records the old action as unexecuted, and exposes an explicit “Continue and replan” control. Restart-only `once` grants are exact and expire after 15 minutes. |
-| Checkpoint / branch / revert preview | Content-addressed snapshots and public checkpoint/fork/activate/preview/apply/undo routes are implemented. Durable Cells and user messages best-effort capture exact cursor checkpoints; only records with a proven mapping advertise Fork, while old history returns 409. The UI exposes Cell Fork and, on a stored user message that carries an exact cursor checkpoint, a branch-from-this-question control; the new branch stays view-only and is not activated. Internal checkpoints stay collapsed. Activation restores workspace, Artifact heads, environment, capability/permission state and the checkpoint's full plan/review/memory snapshot, then rebuilds a branch-bound runtime. Legacy checkpoints without that sidecar report `Partial` and preserve live structured state. Revert/Undo project provider history, chat and Notebook from the same append-only cursors. |
+| Checkpoint / branch / revert preview | Content-addressed snapshots and public checkpoint/fork/activate/preview/apply/undo routes are implemented. Durable Cells and user messages best-effort capture exact cursor checkpoints; only records with a proven mapping advertise Fork, while old history returns 409. The UI exposes Cell Fork and, on a stored user message that carries an exact cursor checkpoint, a branch-from-this-question control. That control asks for confirmation, then opens the new branch and puts the question back into the composer; a branch made from a Cell is created without being opened. Internal checkpoints stay collapsed. Activation first keeps the branch it leaves in one of them, and takes the files of the opened branch as they are in its folder. It restores Artifact heads, environment and the checkpoint's plan/review snapshot, undoes only this session's own changes to the project's shared memories since the checkpoint, then rebuilds a branch-bound runtime. The session's own permission rules and its own Skill and specialist switches stay as they are; a revert restores the checkpoint's. A file deleted since the checkpoint is named in the answer. Legacy checkpoints without that sidecar report `Partial` and preserve live structured state. Revert/Undo project provider history, chat and Notebook from the same append-only cursors. |
 | Recovery Journal and verified recovery pipeline | Status/actions and `restore`/`retry`/`restart_fresh` mutations are implemented for the active branch. Candidate workers publish only after bootstrap, CAS/Artifact validation, replay-safety and state validation. Bootstrap v2 captures the actual worker's complete package set, locale, interpreter prefix and SDK/provenance/Host protocol versions. Skill-load diagnostics never leak into ordinary Cell output, but because they share the untrusted Cell interpreter they cannot authorize durable sidecar replay; observing one marks that generation unrecoverable. Arbitrary historical namespaces without a verified recipe still end Partial. |
-| Python/R `.ipynb` export | Deterministic language export/ZIP route and a stable bundle ZIP download in the Notebook header and provenance execution view are implemented. Separate Python/R single-notebook selectors remain API-only. |
+| Python/R `.ipynb` export | Deterministic language export/ZIP routes are implemented. The Notebook header and the provenance execution view download a cleaned Notebook, or a ZIP of two when the session has both Python and R Cells. Their menu also offers the raw execution log as a ZIP or as separate Python and R `.ipynb` files, the Markdown form, and the executed sources. In both `.ipynb` forms each Cell that ran lists the exact version of each file it left behind. |
 | Standalone Jupyter adapter | Optional `openai4s-python` / `openai4s-r` KernelSpecs and a lazy `ipykernel` wire bridge are available outside the daemon. They use independent namespaces and do not attach to Web-session Host RPC, artifacts, ledger, queue, or recovery. |
 | Scientific renderer registry | Safe catalog and version-bound descriptor routes are implemented and drive dedicated 2D chemistry, genome, sequence/MSA, and LaTeX UI components. Descriptors stay bound to immutable Artifact versions and provenance. |
 | Variable Inspector | Manual Python/R namespace refresh is implemented through a dedicated idle-only protocol request. It never starts a worker, never runs a Cell, avoids custom repr/active bindings/promises, and fails closed while Busy/Restoring/Ended. Fingerprints are bounded samples, not namespace snapshots. |

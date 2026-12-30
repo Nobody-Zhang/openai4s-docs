@@ -4,14 +4,14 @@ description: Discovery, execution, ownership, and versioning of OpenAI4S Skills.
 outline: deep
 status: current
 audience: [contributors, operators, users]
-verified_commit: d12ab264e
-last_verified: 2026-12-07
+verified_commit: b8ae8e966
+last_verified: 2026-12-29
 owner: OpenAI4S maintainers
 ---
 
 # Skills — capabilities as code, not schemas
 
-> Verified against repository revision `d12ab264e` on 2026-12-07. Inventory counts
+> Verified against repository revision `b8ae8e966` on 2026-12-29. Inventory counts
 > are generated from the bundled directories under `skills/`; they are not a
 > compatibility promise.
 
@@ -26,9 +26,13 @@ skills/example_stats/
 
 Skills are consumed by **writing code**. The loader surfaces each `SKILL.md` to the model via *progressive disclosure* (only a one-line summary up front; the full doc is fetched on demand with `host.search_skills(query)`), the kernel bootstrap finder binds each permitted Skill package to its exact discovered directory, and the agent runs e.g. `from example_stats.kernel import summary`. A Skill's capability lands as **callable Python inside the kernel** — the same principle as the core paradigm, not another tool schema.
 
-## Bundled Skills (614)
+Skills are on by default. **Settings → Skills** turns a bundled or personal
+Skill on or off for every session, and a session keeps following that switch
+after a change of branch or a revert to a checkpoint.
 
-The catalog has two maintenance tiers: 53 curated OpenAI4S Skills and a pinned,
+## Bundled Skills (618)
+
+The catalog has two maintenance tiers: 57 curated OpenAI4S Skills and a pinned,
 read-only import of all 561 MIT-licensed
 [GPTomics/bioSkills](https://github.com/PKU-YuanGroup/OpenAI4S/tree/main/skills/bioskills)
 recipes. Every imported recipe is individually searchable and loadable, but the
@@ -46,7 +50,7 @@ The collection's source commit, license, inventory, and per-file hashes live at
 its own boundary; importing it installs no scientific packages and does not
 imply that every optional tool is ready locally.
 
-### Curated OpenAI4S Skills (53)
+### Curated OpenAI4S Skills (57)
 
 | category | Skills |
 |---|---|
@@ -57,14 +61,25 @@ imply that every optional tool is ready locally.
 | **Sequence / omics / docking** (GPU) | `fair-esm2` · `evo2` · `borzoi` · `scgpt` · `scvi-tools` · `diffdock` |
 | **Single-cell analysis** (CPU) | `single-cell-rna-analysis` |
 | **Protein design** (GPU) | `rfdiffusion` · `proteinmpnn` · `ligandmpnn` · `solublempnn` · `protein-design-mcp` |
-| **Chemistry / materials** (GPU) | `catalyst_sar_screening` |
+| **Chemistry / materials** (GPU) | `catalyst_sar_screening` · `sem-particle-analysis` |
 | **Molecular simulation** | `molecular-dynamics` |
 | **Reaction chemistry** | `reaction-atom-mapping` · `reaction-condition-recommendation` · `reaction-forward-prediction` · `reaction-yield-estimation` · `single-step-retrosynthesis` |
-| **Research workflow** | `literature-review` · `pdf-explore` · `paper-narrative` · `figure-composer` · `figure-style` · `indication-dossier` · `evidence-walkthrough` · `retrosynthesis_planning` · `mineral_spectra_analysis` · `admet_genetic` · `protein-mutation-enhancement` · `target_druggability_screening` |
+| **Research workflow** | `literature-review` · `pdf-explore` · `paper-narrative` · `figure-composer` · `figure-style` · `indication-dossier` · `evidence-walkthrough` · `retrosynthesis_planning` · `mineral_spectra_analysis` · `xrd-phase-identification` · `trpl-decay-analysis` · `raman-phase-identification` · `admet_genetic` · `protein-mutation-enhancement` · `target_druggability_screening` |
 | **ML methodology / benchmarks** | `plan-ml-experiment` · `audit-dataset` · `evaluate-model` · `bioprobench` · `text-features` |
 | **Platform** | `remote-compute-modal` · `remote-compute-nvidia` · `remote-compute-ssh` · `skill-authoring` · `using-model-endpoint` · `volcengine-datapro` |
 
 `example_stats` is the reference example Skill (pure-stdlib descriptive-statistics helpers).
+
+`xrd-phase-identification` and `raman-phase-identification` name the crystalline
+phase of a measured powder X-ray diffraction pattern or Raman spectrum from a
+reference library that you supply; the Raman Skill also decides whether one,
+two, or three phases are present. `trpl-decay-analysis` analyses time-resolved
+photoluminescence (TCSPC) decays, and `sem-particle-analysis` counts and sizes
+the particles in SEM images.
+
+A session's Python kernel applies the `figure-style` defaults when
+`matplotlib.pyplot` first loads, without the Skill being loaded. A setting from a
+`matplotlibrc` or from your code takes precedence.
 
 ### Experimental judgment
 
@@ -121,7 +136,9 @@ A `host_only` list limits only the Host requests made by the Skill's own helper
 code (its `kernel.py`); native tools, the agent's own Cell code, and its
 `host.bash` keep the session's ordinary network policy. Loading a `host_only`
 Skill still needs a kernel whose sandbox blocks raw network, so the helpers
-cannot bypass the Host. `raw_required` Skills are refused in this version. See
+cannot bypass the Host. `raw_required` Skills are refused in this version. A
+Skill whose load is refused for its network manifest still appears in
+`search_skills`, without its recipe and import line, and the hit says why. See
 [Security architecture](security.md) for the network layers.
 
 ## Loading guidance, reading references, importing sidecars
@@ -138,10 +155,12 @@ unrelated:
 `read_skill_file` uses the same Host method as `host.skills.read`, so the Skill
 allowlist, capability state, and the loader's containment guard (which refuses
 any path, symlinks included, that resolves outside the Skill directory) all
-apply. A Skill the agent may not see is reported as absent. Output is bounded at
-50,000 characters with an explicit truncation marker, as for `load_skill`. Only
-the sidecar import needs a running kernel, and only it is invalidated by editing
-`kernel.py` mid-session.
+apply. A Skill the agent may not see is reported as absent: for a child agent
+limited to some Skills, every Skill call that takes a name answers
+`no such skill` for a Skill outside its list, the version tools below included.
+Output is bounded at 50,000 characters with an explicit truncation marker, as
+for `load_skill`. Only the sidecar import needs a running kernel, and only it is
+invalidated by editing `kernel.py` mid-session.
 
 ## Writable Skill versions and rollback
 
@@ -194,12 +213,12 @@ current `project` scope. Python cells expose the matching
 `host.skills.status(...)`, `host.skills.history(...)`, and
 `host.skills.rollback(...)` methods.
 
-Every model-authored `host.skills.edit(...)` asks for human approval, including
-edits to `SKILL.md` (its instructions enter later prompts) and to `kernel.py`
-(the compile gate proves only that the sidecar parses). In team mode every
-Host-originated Skill mutation additionally requires an administrator; project
-membership authorizes the authenticated human routes below, not a member's
-model.
+Every model-authored `host.skills.edit(...)` asks for human approval by default,
+including edits to `SKILL.md` (its instructions enter later prompts) and to
+`kernel.py` (the compile gate proves only that the sidecar parses). In team mode
+every Host-originated Skill mutation additionally requires an administrator;
+project membership authorizes the authenticated human routes below, not a
+member's model.
 
 Settings → Skills uses narrow HTTP routes. Personal history/rollback lives at
 `/api/v1/skills/<name>/versions` and `/api/v1/skills/<name>/rollback`;
@@ -213,9 +232,10 @@ Settings → Skills → **Import from GitHub** takes `owner/repo[@ref][/path]`. 
 daemon downloads the repository archive through the guarded download path
 (network switch, egress allowlist, and an SSRF check on every redirect; at most
 32 MiB) and reads it in memory before writing anything: an absolute path, a
-`..` segment, a drive letter, or a NUL refuses a member, and a link member
-aborts the archive. Every directory holding a `SKILL.md` is offered, and each
-picked Skill is installed as a personal Skill through the version store with
+`..` segment, a drive letter, or a NUL refuses the archive, a link member aborts
+it, and the number of members and the file sizes are capped. Every directory
+holding a `SKILL.md` is offered, and each picked Skill is installed as a
+personal Skill through the version store with
 `imported_from: github:owner/repo@<commit>/<dir>` in its frontmatter. A
 `kernel.py` is compile-checked and never imported or run during import. A
 bundled Skill's name or directory wins, so a colliding import is refused. The
@@ -232,7 +252,7 @@ branch; a published npm release can carry an older catalog.
 
 ```bash
 npx github:PKU-YuanGroup/OpenAI4S list
-npx github:PKU-YuanGroup/OpenAI4S install --all                  # the 53 curated Skills
+npx github:PKU-YuanGroup/OpenAI4S install --all                  # the 57 curated Skills
 npx github:PKU-YuanGroup/OpenAI4S install --collection bioskills # the 561 pinned recipes
 npx github:PKU-YuanGroup/OpenAI4S install alphafold2 --target claude
 npx github:PKU-YuanGroup/OpenAI4S uninstall --all
@@ -248,5 +268,5 @@ whose files no longer match, never removes a file it did not write, and rejects
 archive members that would escape the target.
 
 For an OpenAI4S user this is mostly redundant: a wheel built from the
-repository ships all 614 Skills, and a bundled Skill takes precedence over a
+repository ships all 618 Skills, and a bundled Skill takes precedence over a
 same-named one in `<data_dir>/user-skills`.

@@ -3,8 +3,8 @@ title: Web 运行时
 description: Web 会话所有权、FIFO 票据、turn-lock 迁移、精确租约看门狗、Cell 事务顺序、WebSocket 事件和完成投影。
 status: current
 audience: [contributors, operators]
-verified_commit: d12ab264e
-last_verified: 2026-12-07
+verified_commit: b8ae8e966
+last_verified: 2026-12-29
 owner: OpenAI4S maintainers
 ---
 
@@ -84,6 +84,7 @@ flowchart TD
 - 取消运行中票据需要同样精确的身份。它会设置该票据的取消信号和兼容会话事件。
 - 只有当运行中票据当前绑定了冻结租约时，才会传递进程信号。监督器在中断前会再次校验该租约。
 - 没有找到确切 REPL 票据时，用户 REPL Stop 不会回退为停止 Agent 执行。
+- 停止内核会先取消所有排队票据，再取消运行中的票据，并在响应的 `cancelled_queued` 中列出被取消的排队票据。排队的消息或 Cell 以取消状态结束。其他正在等待的请求（例如启动内核）以 `409 execution_cancelled` 作答；如果会话在此期间切换到了另一个分支，则以 `409 branch_changed` 作答。
 
 精确所有权是**契约 / 已实现**。广义会话级中断仅作为旧版解析辅助功能存在，它会先解析当前的确切所有者；新端点必须要求显式身份。
 
@@ -99,7 +100,7 @@ FIFO 接纳是权威排序机制，但较早的 `SessionState.turn_lock` 仍作�
 
 任何路径都不得在等待 FIFO 接纳期间持有 `turn_lock`。`_session_execution` 还会识别当前线程上的嵌套工作，复用已接纳票据和屏障，而不是让自身死锁。
 
-Stop 还使用额外的 `admission_lock`、`stop_requested` 和 `stop_finished` 握手。它会保留生命周期接纳以阻止新消息，在等待 `turn_lock` 前公开取消，然后在旧协议读取者离开后停止确切槽位。空闲释放使用 FIFO 接纳加非阻塞 `turn_lock` 尝试，并重新检查所有阻塞条件；它会跳过清理，而不会在旧版工作之后等待。
+Stop 还使用额外的 `admission_lock`、`stop_requested` 和 `stop_finished` 握手。它会保留生命周期接纳以阻止新消息，在等待 `turn_lock` 前公开取消，然后在旧协议读取者离开后停止确切槽位。已获接纳的执行不会等待排在其后的 Stop：它会继续，发现自己已被取消，然后结束。空闲释放使用 FIFO 接纳加非阻塞 `turn_lock` 尝试，并重新检查所有阻塞条件；它会跳过清理，而不会在旧版工作之后等待。
 
 这种共存是**已实现**的，但重复屏障是**兼容性约束**，不是第二种调度模型。在移除所有旧版锁持有者之前，贡献者必须保持“先接纳，后加锁”的顺序。
 
@@ -124,10 +125,10 @@ Stop 还使用额外的 `admission_lock`、`stop_requested` 和 `stop_finished` 
 
 `CellExecutionService` 拥有正常 Web Cell 顺序。对于可见的流式 Agent 或开发者 REPL Cell：
 
-1. 获取会话的捕获租约；与之竞争的后台捕获会在任何 Cell ID、执行尝试或工作区副作用产生之前拒绝该 Cell。
-2. 递增会话的单调 Cell/状态修订号，并分配服务器 Cell ID。
-3. 在语言准备之前，分配持久执行尝试并将其标记。
-4. 运行 Skill 网络接纳中与沙箱姿态无关的那一半，使被拒绝 Skill 的引导代码永不执行（终止状态 `skill_network_refused`）。
+1. 获取会话的捕获租约。启用 `OPENAI4S_STAGE1_TRUSTED_DELIVERY`（默认关闭）时，如果仍有后台 Cell 在运行，该 Cell 会在此处被拒绝，此时尚未产生任何 Cell ID、执行尝试或工作区副作用。
+2. 分配服务器 Cell ID。
+3. 在语言准备之前，分配持久执行尝试并将其标记。Store 在同一步中取得会话的下一个单调 Cell/状态修订号，因此该 Cell 不会与恰好在此刻结束的后台 Cell 共用编号。
+4. 运行 Skill 网络接纳中与沙箱姿态无关的那一半，使被拒绝 Skill 的引导代码永不执行（终止状态 `skill_network_refused`）。此时已被取消的 Cell 会记录为 `interrupted`，不会为它启动内核。
 5. 准备所请求语言、获取其代际，并将该代际绑定到执行尝试。
 6. 发出 `notebook_cell_start` 和兼容活动事件。
 7. 对工作区取快照，保护当前制品版本，并运行智能体 Cell 安全门控；随后，若运行时不可用，或在 `allowlist` 出站模式下工作进程的沙箱无法证明阻断了原始网络，则拒绝该 Cell。
@@ -144,6 +145,8 @@ Stop 还使用额外的 `admission_lock`、`stop_requested` 和 `stop_finished` 
 - Agent 安全拒绝、Skill 网络拒绝或出站边界拒绝都表示为带有各自终止状态（例如 `safety_refused`）的未执行 Cell 事务；
 - Python 提交能够完成外层运行之前，制品捕获与持久 Cell 记录已经结束；以及
 - 临时 WebSocket 输出可以受到限制，而不会截断已存储的工作进程结果。
+
+后台 Cell（`host.exec_background`）既不经过此事务，也不进入队列。它没有执行尝试。它在结束时与其执行日志行一起取得修订号，并归属于它运行时所在的分支。
 
 ### 仅完成提交 Cell
 
@@ -175,7 +178,7 @@ Action Ledger 事件会先于相应临时 Web 投影持久化。如果没有模�
 4. 避免重复动作前已经流式发送的摘要文本；
 5. 按顺序时间戳持久化每个可见助手文本块；
 6. 发出执行 `finalizing` 状态；
-7. 适用自动审阅时（已完成的轮次运行过 Cell 或改动过文件），在轮次内打开审阅卡片并读取其证据；审阅结论在轮次结束后于后台到达，只有在会话未继续推进时才成为后续轮次；
+7. 适用自动审阅时（已完成的轮次运行过 Cell 或改动过文件），在轮次内打开审阅卡片并读取其证据；审阅结论在轮次结束后于后台到达，只有在会话未继续推进时才成为后续轮次（守护进程重启时仍在运行的卡片以 unavailable 结束）；
 8. 更新持久 frame 状态；
 9. 离开内部会话执行作用域；直接调用会在此完成其 FIFO 票据，而排队的 `MessageJob` 仍拥有外层票据；
 10. 发出历史终止 `frame_update`；以及
@@ -189,7 +192,7 @@ Action Ledger 事件会先于相应临时 Web 投影持久化。如果没有模�
 
 ## Web 会话中的原生 Tool 文件写入
 
-声明 `writes_files=True` 的原生 Tool 类在单次调用的工作区捕获包装器中执行。包装器对工作区做差异比较，并立即登记新制品版本，包括同一路径跨调用的多次编辑。该边界包裹模型发起的控制 Tool，而不是共享 `HostDispatcher`，因此 Python `host.write_file(...)` 只会被外层 Cell 事务捕获一次。
+声明 `writes_files=True` 的原生 Tool 类在单次调用的工作区捕获包装器中执行。包装器对工作区做差异比较，并立即登记新制品版本，包括同一路径跨调用的多次编辑。从远程作业取回文件的调用（`compute_result`、`compute_cancel`、`compute_close`）只登记取回的文件，而不登记工作区中同期发生的其他变化。该边界包裹模型发起的控制 Tool，而不是共享 `HostDispatcher`，因此 Python `host.write_file(...)` 只会被外层 Cell 事务捕获一次。
 
 此区别是**已实现**的，添加可变更 Tool 时必须保留。
 
@@ -211,7 +214,7 @@ Action Ledger 事件会先于相应临时 Web 投影持久化。如果没有模�
 - 手动 Notebook cell 默认关闭。设置 → 通用（`PUT /api/v1/notebook/settings`）可开启，`OPENAI4S_NOTEBOOK_REPL=1` 强制开启。关闭时，可变更 Notebook 内核路由会被拒绝；Notebook 仍是只读执行轨迹。
 - `OPENAI4S_CELL_TIMEOUT` 控制 Cell 看门狗，而不是整个智能体轮次时长。
 - `OPENAI4S_KERNEL_IDLE_TTL`（秒；未设置或为 `0` 时禁用）可选地仅在安全通过屏障阻塞检查后释放两个语言槽位。
-- 停止内核会保留持久会话内容，但清除实时命名空间。
+- 停止内核还会取消会话中排队的消息和 Cell。它会保留持久会话内容，但清除实时命名空间。
 - 工作台是提交在 `openai4s/server/webui/dist/` 中的 Vite 构建产物；`frontend/` 下的改动需要先运行 `npm run build`，守护进程才会提供它。`OPENAI4S_WEBUI=legacy` 改为提供冻结的 `app.js` 界面。
 
 ## 状态摘要

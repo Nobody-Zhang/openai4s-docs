@@ -4,14 +4,14 @@ description: Model, kernel, network, data-directory, and CLI configuration.
 outline: deep
 status: current
 audience: [operators, contributors, users]
-verified_commit: d12ab264e
-last_verified: 2026-12-07
+verified_commit: b8ae8e966
+last_verified: 2026-12-29
 owner: OpenAI4S maintainers
 ---
 
 # Configuration
 
-> Verified against repository revision `d12ab264e` on 2026-12-07. Provider
+> Verified against repository revision `b8ae8e966` on 2026-12-29. Provider
 > defaults are convenience defaults, not an availability guarantee.
 
 Configuration is read from environment variables or a git-ignored `.env` at
@@ -72,7 +72,9 @@ credential default. **A saved setting wins over all of these:** the provider,
 model, base URL, and key stored by Settings → Models or `openai4s init` are
 read before any environment variable, so editing `.env` does not change a
 model that was saved once. `openai4s doctor` says where the reported model came
-from and names an environment variable that a saved value overrides. The
+from and names an environment variable that a saved value overrides. The base
+URL of a saved profile is either empty, which means the provider's default, or
+an absolute `http://` or `https://` URL; anything else is refused. The
 `openai_responses` provider uses the stateless Responses API wire and preserves
 function-call/reasoning output items across turns; its current adapter is
 text/tool-only.
@@ -155,10 +157,20 @@ unattended run; `allowlist` applies the domain allowlist strictly; `off` checks
 nothing. Without the variable the mode follows the Network settings page; with
 it set, that switch is locked.
 
+`TINYFISH_API_KEY`, `SPECSTREAM_API_KEY`, `OPENAI4S_TAVILY_API_KEY`, and
+`YDC_API_KEY` (You.com) — keys for backup web search engines. Settings →
+Network can save them as well, switches each engine on or off, and sets their
+order. With an Agent Plan key configured, Doubao Search answers before them.
+Ollama web search, where it is configured, takes precedence over all of these.
+TinyFish, SpecStream, and the keyless Parallel start off; TinyFish, SpecStream,
+and Tavily work only with a key.
+
 `OPENAI4S_KERNEL_SANDBOX` (`auto`) — `enforce` fails closed when Seatbelt or
 bubblewrap cannot prove the boundary; `auto` warns and continues unsandboxed;
-`off` disables the OS boundary. In team mode a Cell is refused when the boundary
-cannot be established, even under `auto`.
+`off` disables the OS boundary. Any other value keeps every kernel from
+starting. In team mode a Cell is refused when the boundary cannot be
+established, even under `auto`. Diagnostics says so when no Cell can run with
+the current settings.
 
 ## Optional Jupyter adapter
 

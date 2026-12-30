@@ -2,11 +2,11 @@
 title: 运维概览
 description: OpenAI4S 工作台支持的部署形态、运行边界与运维手册索引。
 canonical: true
-last_verified: 2026-12-07
+last_verified: 2026-12-29
 verification: code-and-tests
 status: current
 audience: [operators, contributors]
-verified_commit: d12ab264e
+verified_commit: b8ae8e966
 owner: OpenAI4S maintainers
 ---
 
@@ -66,7 +66,7 @@ curl --fail --silent http://127.0.0.1:8760/health
 - Python 和 R 实际启动后的工作台安全状态投影，因为 worker 自检运行前，沙箱状态为 `not_started`；
 - 待处理审批，包括网络审批：在默认的出站模式 `ask` 下，访问已启用类别之外主机的请求会等待答复，无人值守的运行会被拒绝；
 - 非预期的长期权限规则；
-- 未完成的远程作业；它们并不是持久化调度队列。
+- 未完成的远程作业；它们并不是持久化调度队列：作业记录会一直显示 `running`，直到有人刷新或取消它，而租用的沙箱在此期间继续计费。
 
 ## 事件响应优先级
 

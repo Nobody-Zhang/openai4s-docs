@@ -6,8 +6,8 @@ audience:
   - contributors
   - operators
   - users
-verified_commit: d12ab264e
-last_verified: 2026-12-07
+verified_commit: b8ae8e966
+last_verified: 2026-12-29
 owner: OpenAI4S maintainers
 ---
 
@@ -19,6 +19,7 @@ owner: OpenAI4S maintainers
 | **Native tool batch** | Ordered provider-native JSON calls used for orchestration, metadata, external services, permissions, and workflow control. |
 | **FinalizeAction** | A sole `finalize_response` call owned and validated by the Engine; it is not a registry Tool. |
 | **Cell** | One complete Python or R program, sent as a fenced block or through the Engine-owned `run_cell` call, and executed by a persistent language worker. |
+| **Background Cell** | Python code that `host.exec_background` runs in a kernel of its own while the session goes on. It shares the workspace but not the variables, and it belongs to the branch on which it ran. |
 | **Science runtime** | The Python and R Cell channels used for computation and analysis. |
 | **Host RPC** | A synchronous Python-worker request to the Host while a Cell is still running. The normal wire exchange is `host_call → host_response`. |
 | **Tool** | A registered deterministic control-plane class with schema, side-effect policy, and execution behavior. |
@@ -35,7 +36,7 @@ owner: OpenAI4S maintainers
 | **Project** | Shared grouping scope for sessions and selected project-level state. A project can link a read-only local source folder; in team mode it is also the membership and visibility scope. |
 | **Team mode** | Opt-in multi-user mode (`OPENAI4S_TEAM_MODE=1`) that adds accounts, project membership, visibility, and quotas to one daemon. It does not make the daemon safe to expose without TLS. |
 | **Branch** | A logical history projection selected from immutable checkpoints and append-only records. |
-| **Workspace** | Session-scoped filesystem area used by Cells and captured deliverables. Files persist independently of in-memory namespaces. |
+| **Workspace** | Session-scoped filesystem area used by Cells and captured deliverables. Each branch of a session has a folder of its own. Files persist independently of in-memory namespaces. |
 | **Artifact** | A durable logical deliverable with append-oriented version records and one current head. A version has immutable bytes only when its verified snapshot binding succeeded. |
 | **Provenance** | Best-effort evidence relating files, Cells, environments, and supported object transformations. It is not universal Python dataflow tracking. |
 | **Action Ledger** | Append-oriented record of proposed actions, canonical results, and terminal events. Attempts and lifecycle rows have separate mutable state. |

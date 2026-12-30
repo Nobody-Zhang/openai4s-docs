@@ -3,8 +3,8 @@ title: Action routing and completion
 description: Exact AgentEngine routing priority, one-cell semantics, completion signals, native batch execution, and canonical provider history.
 status: current
 audience: [contributors, operators]
-verified_commit: d12ab264e
-last_verified: 2026-12-07
+verified_commit: b8ae8e966
+last_verified: 2026-12-29
 owner: OpenAI4S maintainers
 ---
 
@@ -33,7 +33,7 @@ flowchart TD
     History --> Terminal{"cancelled, stop_reason, or completion?"}
     Terminal -->|yes| Finish["RunFinished"]
     Terminal -->|no| Limit{"turn limit reached?"}
-    Limit -->|no| Prepare
+    Limit -->|no| Cancelled
     Limit -->|yes| Max["finish: max_turns"]
 ```
 

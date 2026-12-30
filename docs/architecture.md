@@ -3,8 +3,8 @@ title: Architecture overview
 description: Canonical overview of the OpenAI4S control plane, scientific runtimes, process boundaries, and stable contributor contracts.
 status: current
 audience: [contributors, operators]
-verified_commit: d12ab264e
-last_verified: 2026-12-07
+verified_commit: b8ae8e966
+last_verified: 2026-12-29
 owner: OpenAI4S maintainers
 ---
 
@@ -88,11 +88,11 @@ These are the shortest useful review checklist for changes to the runtime:
 2. **Native calls have routing priority.** If a reply includes provider-native calls, fenced code in the same reply does not execute. A `FinalizeAction` is selected only when `finalize_response` is the sole native call.
 3. **One cell per model step.** With no native call, only the first complete top-level Python/R fence in document order runs. An incomplete fence never runs. A sole offered `run_cell` call is the one native call that also becomes a Code cell.
 4. **Completion is explicit.** A validated sole `finalize_response` or Python `host.submit_output(...)` can complete a run. Prose, an ordinary tool result, a successful Python/R cell, cancellation, and turn exhaustion cannot.
-5. **One protocol reader per worker.** The concrete `Kernel` owns its worker's synchronous frame loop. The supervisor never reads frames, and the Python worker permits only one in-flight Host RPC transaction.
+5. **One protocol reader per worker.** The concrete `Kernel` owns its worker's synchronous frame loop. The supervisor never reads frames, and the Python worker permits only one in-flight Host RPC transaction, and only while a Cell runs.
 6. **Workers are lazy and process-persistent, not magically recoverable.** Tool/finalize-only work starts no language worker. A live worker preserves its namespace; stopping, replacing, crashing, idle-releasing, or restarting it clears in-memory variables. Workspace and durable records are separate and survive.
 7. **The Web control plane outlives language workers.** The session dispatcher, approvals, action history, messages, and delegation state are not owned by the Python or R process.
 8. **Provider history is canonical and total.** Each declared native call receives exactly one canonical tool result, including malformed, refused, limited, cancelled, or interrupted calls. Results retain provider order.
-9. **One admitted writer per Web session.** Agent turns, developer REPL cells, lifecycle operations, and recovery mutations use FIFO execution tickets. Cancellation targets an exact execution owner and, while a cell runs, a frozen kernel lease.
+9. **One admitted writer per Web session.** Agent turns, developer REPL cells, lifecycle operations, and recovery mutations use FIFO execution tickets. Cancellation targets an exact execution owner and, while a cell runs, a frozen kernel lease. Background Cells and sub-agents run beside this queue, in kernels of their own, and can change the same workspace.
 10. **Core imports stay dependency-free.** The engine, transport, kernel manager, and Web server use the Python standard library. Optional scientific packages must remain optional at core import sites.
 
 ## Reading paths

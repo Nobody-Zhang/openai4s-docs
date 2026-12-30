@@ -2,11 +2,11 @@
 title: Security hardening
 description: Operator checklist for account isolation, network exposure, kernel sandboxing, permissions, secrets, and auditing.
 canonical: true
-last_verified: 2026-12-07
+last_verified: 2026-12-29
 verification: code-and-tests
 status: current
 audience: [operators, contributors]
-verified_commit: d12ab264e
+verified_commit: b8ae8e966
 owner: OpenAI4S maintainers
 ---
 
@@ -69,7 +69,7 @@ Serve `openai4s.org/docs/` as generated static files under a separate web-server
 
 ## Require the kernel sandbox when it matters
 
-`OPENAI4S_KERNEL_SANDBOX` has three modes:
+`OPENAI4S_KERNEL_SANDBOX` has three modes. Any other value keeps every kernel from starting.
 
 | Mode | Behavior |
 |---|---|
@@ -79,7 +79,7 @@ Serve `openai4s.org/docs/` as generated static files under a separate web-server
 
 Use `enforce` for an unattended or remote trusted-host service. Install `bubblewrap` on Linux and verify user-namespace/container restrictions allow its real self-test. On macOS, verify `sandbox-exec` in the exact service context. A passing developer-shell test does not prove a supervisor-constrained service can start the sandbox.
 
-Sandbox status is per started Python/R generation. Before either language runs, the Workbench correctly reports `not_started`. Exercise every enabled language after deployment and after changes to the OS, service unit, interpreter, or mount layout.
+Sandbox status is per started Python/R generation. Before either language runs, the Workbench correctly reports `not_started`. Diagnostics shows which network a new local kernel is expected to have, and says so when no Cell can run with the current settings, but it does not run the self-test. Exercise every enabled language after deployment and after changes to the OS, service unit, interpreter, or mount layout.
 
 The current boundary is intentionally limited:
 
@@ -110,7 +110,9 @@ Use the OS sandbox for worker raw-network denial and host/network firewalling fo
 
 - Leave manual Notebook cells off (a Settings → General switch, off by default) unless the operator explicitly needs arbitrary manual Python/R input. `OPENAI4S_NOTEBOOK_REPL=1` forces them on; setting it to `0` does not lock them off. In team mode only an administrator changes the switch. When enabled, user Cells bypass the agent code classifier, although they still use the execution queue, worker sandbox, and audit path.
 - Keep unattended approval deny/pending. Setting `OPENAI4S_UNATTENDED_APPROVAL=allow` changes unanswered risk gates into automatic approval and should be treated as a high-risk exception.
-- Prefer `once` or project-scoped approvals. Review conversation/project/global rules regularly and remove broad wildcard rules.
+- Prefer `once` or project-scoped approvals. Review conversation/project/global rules regularly and remove broad wildcard rules. A wildcard allow for a command that runs code, such as `python3 *`, allows whatever that code does.
+- After an upgrade from 1.0.4 or earlier, open each session in which somebody switched branches and go through "This conversation" in Settings → Permissions. Up to 1.0.4 a switch replaced the session's own rules with the ones saved in that branch's last checkpoint, and the upgrade does not correct rules that were already replaced.
+- In team mode, every member can put files into the shared `default` project until an administrator lists members on it or a guest redeems an invite for it. List members there if that is too wide.
 - Package installs ask every time and cannot be remembered. Read each card: the install runs as the daemon user outside the kernel sandbox, in the environment the card names.
 - A post-restart approval does not execute stored arguments. It records that the interrupted action did not run and requires an explicit continue/replan. Preserve this behavior operationally; do not build automation that treats approval as replay.
 - Remote compute submission, connector calls, file mutations, dynamic tools,
@@ -162,7 +164,7 @@ At startup and after a first Python/R Cell, record:
 - pending approvals, broad standing rules, and runtime network grants;
 - enabled user Skills, dynamic tools, connectors, and remote capabilities;
 - unexpected files or permission changes under the data directory;
-- outstanding `host.compute` jobs; job rows are durable and a restarted manager rehydrates them, but this is not a scheduler and warm provider sandboxes are not retained.
+- outstanding `host.compute` jobs and the sandboxes they rent. Job rows are durable and a restarted manager rehydrates them, but this is not a scheduler. A restart does not reuse a warm provider sandbox, and deleting a session, branch, or project stops none of its jobs, so either can leave a sandbox that goes on and may bill.
 
 `<data_dir>/logs/events.log` (shown by `openai4s logs`) records model-call attempts, tool errors, approval waits, kernel spawn and exit, and each kernel egress decision by host, without prompts, commands, paths, or keys. `openai4s diagnostics` writes a redacted support bundle that excludes the database. The Action Timeline is a bounded/redacted user projection, not the complete raw audit database. Preserve the whole data directory and service logs under incident-retention policy when forensic completeness matters.
 

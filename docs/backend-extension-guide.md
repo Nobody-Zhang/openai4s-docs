@@ -4,14 +4,14 @@ description: Where new control-plane, kernel, storage, and Web behavior belongs.
 outline: deep
 status: current
 audience: [contributors]
-verified_commit: d12ab264e
-last_verified: 2026-12-07
+verified_commit: b8ae8e966
+last_verified: 2026-12-29
 owner: OpenAI4S maintainers
 ---
 
 # Backend extension guide
 
-> Verified against repository revision `d12ab264e` on 2026-12-07.
+> Verified against repository revision `b8ae8e966` on 2026-12-29.
 
 OpenAI4S has two action planes and one rule decides where new behaviour belongs:
 
@@ -142,7 +142,9 @@ Add direct tests for the class behaviour and policy metadata, plus an engine
 test for the provider-neutral call/result group when the wire contract changes.
 If the tool mutates workspace files, declare `writes_files = True`. The Web
 control adapter then snapshots each individual native call and registers every
-changed file/version as an Artifact. Do not add Artifact capture to the
+changed file/version as an Artifact. The remote-compute job tools
+(`compute_result`, `compute_cancel`, and `compute_close`) instead register by name
+the files that a job brought in. Do not add Artifact capture to the
 dispatcher itself: kernel-side `host.write_file()` is already captured by the
 Cell transaction and would otherwise be registered twice.
 
@@ -190,6 +192,14 @@ Return `{"error": message}` only for the established soft-fail contract.
 Uncaught exceptions are converted at the kernel protocol boundary. Do not
 duplicate permission, audit, replay, or injection policy inside the service;
 all calls already cross the dispatcher envelope.
+
+The [standard-library reference](https://openai4s.org/std/) is generated from the
+package, and `tests/test_std_book.py` fails when its hand-written part does not
+match. A new `host` function needs a docstring, a group in `docs/std/book.json`,
+a Chinese section in `docs/std/zh.md`, and an example in `docs/std/examples.md`;
+a new native tool needs the Chinese section. When an English description changes,
+its Chinese section has to be updated too.
+`uv run python scripts/build_std_book.py --check` names what is missing.
 
 ## Add persisted data
 
@@ -308,7 +318,10 @@ Scientific execution must enter `WebExecutionCoordinator`: submit an owner
 (`agent`, `user_repl`, `lifecycle`, or `recovery`), wait for FIFO admission,
 bind the exact `KernelLease`, and mark finalizing before publication. Cancel and
 interrupt adapters must require the exact execution ID and owner pair; never
-reintroduce a session-global broad interrupt.
+reintroduce a session-global broad interrupt. A request that is cancelled before
+its turn answers `409 execution_cancelled`; a message or a Cell cancelled there
+answers `200` with `status: "cancelled"` in its result. A request that waited
+while the session switched to another branch answers `409 branch_changed`.
 
 Checkpoint/revert, recovery projection, Timeline, Notebook export, and renderer
 selection belong behind `SessionDomainService`. Their algorithms are already

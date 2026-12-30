@@ -6,8 +6,8 @@ audience:
   - contributors
   - operators
   - users
-verified_commit: d12ab264e
-last_verified: 2026-12-07
+verified_commit: b8ae8e966
+last_verified: 2026-12-29
 owner: OpenAI4S maintainers
 ---
 
@@ -19,6 +19,7 @@ owner: OpenAI4S maintainers
 | **原生工具批次（Native tool batch）** | 按顺序执行的 provider-native JSON 调用，用于编排、元数据、外部服务、权限和工作流控制。 |
 | **FinalizeAction** | 由 Engine 持有并校验的唯一 `finalize_response` 调用；它不是注册表中的 Tool。 |
 | **Cell** | 一段完整的 Python 或 R 程序，以 fenced 代码块或 Engine 自有的 `run_cell` 调用发送，由持久语言 worker 执行。 |
+| **后台 Cell（Background Cell）** | 由 `host.exec_background` 在独立 kernel 中运行的 Python 代码，会话可同时继续。它与会话共用 workspace，但不共享变量，并归属于它运行时所在的 branch。 |
 | **科学运行时（Science runtime）** | 用于计算和分析的 Python、R Cell 通道。 |
 | **Host RPC** | Python worker 在 Cell 尚未结束时向 Host 发出的同步请求。正常线序列为 `host_call → host_response`。 |
 | **Tool** | 已注册、确定性的控制平面类，带有 schema、副作用策略和执行行为。 |
@@ -35,7 +36,7 @@ owner: OpenAI4S maintainers
 | **Project** | 会话和部分 project-level 状态的共享分组作用域。项目可以链接一个只读的本地源文件夹；在 team mode 下，它也是成员与可见性的作用域。 |
 | **Team mode** | 可选的多用户模式（`OPENAI4S_TEAM_MODE=1`），为单个 daemon 增加账户、项目成员、可见性与配额。没有 TLS 时，它并不能让 daemon 安全地对外暴露。 |
 | **Branch** | 从不可变 checkpoint 和追加式记录中选出的逻辑历史投影。 |
-| **Workspace** | 会话级文件系统区域，供 Cell 使用并捕获交付物。文件独立于内存 namespace 持久存在。 |
+| **Workspace** | 会话级文件系统区域，供 Cell 使用并捕获交付物。会话的每个 branch 都有自己的文件夹。文件独立于内存 namespace 持久存在。 |
 | **Artifact** | 持久的逻辑交付物，包含以追加为主的 version record 和一个当前 head。只有 verified snapshot binding 成功的版本才具有不可变 bytes。 |
 | **Provenance** | 关联文件、Cell、环境及受支持对象变换的 best-effort 证据；它不是通用 Python 数据流跟踪。 |
 | **Action Ledger** | 以追加为主的记录，保存建议动作、规范化结果和终态事件。Attempt 与生命周期行另有可变状态。 |
@@ -45,7 +46,7 @@ owner: OpenAI4S maintainers
 | **Recovery** | 分阶段重建 workspace/运行时状态的尝试。Workspace materialization 与 worker publish 具有不同的原子性保证。 |
 | **Skill** | 逐步加载到科学工作流中的版本化代码配方（`SKILL.md`，可选 `kernel.py`）。 |
 | **bioSkills 集合（bioSkills collection）** | 固定版本、只读导入的 561 个 MIT 许可 GPTomics/bioSkills 配方，与精选 Skill 一同内置，按需检索。 |
-| **Compute provider** | 用于暂存和执行远程工作的平台注册层。当前通用远程计算并不是完整调度器。 |
+| **Compute provider** | 用于暂存和执行远程工作的平台集成。当前通用远程计算并不是完整调度器。 |
 | **访问令牌（Access token）** | 每个 daemon 在任何绑定地址上（包括 loopback）都要求的凭据。它保存在 `<data_dir>/access-token`；浏览器通过 `openai4s url` 打印的 URL 以 cookie 形式获得它，脚本以 header 发送它。它不是用户身份。 |
 | **出站模式（Egress mode）** | agent 网页工具与 Cell HTTP(S) 的网络策略：`off`、`ask`（默认）或 `allowlist`。 |
 | **出站代理（Egress proxy）** | daemon 为沙箱化 Cell 运行的正向代理。在已强制的单用户沙箱下，它是 Cell 唯一的 HTTP(S) 路径，并应用出站列表。 |

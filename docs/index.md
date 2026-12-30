@@ -7,8 +7,8 @@ audience:
   - contributors
   - operators
   - users
-verified_commit: d12ab264e
-last_verified: 2026-12-07
+verified_commit: b8ae8e966
+last_verified: 2026-12-29
 owner: OpenAI4S maintainers
 hero:
   name: OpenAI4S
@@ -34,7 +34,7 @@ features:
   - title: Honest status
     details: Implemented, partial, prototype, planned, and historical capabilities are labeled explicitly.
   - title: Standard library reference
-    details: API reference for the in-kernel <code>host</code> library, the native tools, the CLI and the configuration variables, generated from the v1.0.3 source.
+    details: API reference for the in-kernel <code>host</code> library, the native tools, the CLI and the configuration variables, generated from the v1.0.5 source.
     link: https://openai4s.org/std/
     linkText: Open the reference
     target: _self

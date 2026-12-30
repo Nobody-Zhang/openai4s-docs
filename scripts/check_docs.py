@@ -90,6 +90,7 @@ BUNDLED_SKILLS = (
     "protein-design-mcp",
     "protein-mutation-enhancement",
     "proteinmpnn",
+    "raman-phase-identification",
     "reaction-atom-mapping",
     "reaction-condition-recommendation",
     "reaction-forward-prediction",
@@ -101,14 +102,17 @@ BUNDLED_SKILLS = (
     "rfdiffusion",
     "scgpt",
     "scvi-tools",
+    "sem-particle-analysis",
     "single-cell-rna-analysis",
     "single-step-retrosynthesis",
     "skill-authoring",
     "solublempnn",
     "target_druggability_screening",
     "text-features",
+    "trpl-decay-analysis",
     "using-model-endpoint",
     "volcengine-datapro",
+    "xrd-phase-identification",
 )
 
 # Members of the pinned GPTomics/bioSkills collection
@@ -118,7 +122,7 @@ BUNDLED_SKILL_TOTAL = len(BUNDLED_SKILLS) + BIOSKILLS_COLLECTION_COUNT
 
 # Bundled-Skill totals that earlier source trees had and the current one
 # makes false. A page or README that states one of them is stale.
-STALE_BUNDLED_SKILL_TOTALS = frozenset({24, 28, 32, 603, 604, 611, 612})
+STALE_BUNDLED_SKILL_TOTALS = frozenset({24, 28, 32, 603, 604, 611, 612, 614})
 
 OUTSIDE_DOC_SOURCE_LINK = re.compile(
     r"\]\((?:\.\./)+(?:openai4s(?:_[^/)]+)?|skills|envs|scripts|tests)(?:[/)])"

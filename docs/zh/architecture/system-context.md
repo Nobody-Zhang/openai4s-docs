@@ -3,8 +3,8 @@ title: 系统上下文与边界
 description: 面向 OpenAI4S 贡献者与运维人员的进程、外部系统、持久数据、信任边界和部署影响说明。
 status: current
 audience: [contributors, operators]
-verified_commit: d12ab264e
-last_verified: 2026-12-07
+verified_commit: b8ae8e966
+last_verified: 2026-12-29
 owner: OpenAI4S maintainers
 ---
 
@@ -123,7 +123,7 @@ flowchart TB
 
 工作进程收到的是重新构建的许可列表环境，而不是守护进程环境的副本。供应商密钥、云凭据、OAuth 数据和加载器注入变量不得通过普通继承泄漏。管理器通过与用户 stdout 隔离的逐行 JSON 管道通信。
 
-子进程环境许可列表和单读取者协议是**契约 / 已实现**。操作系统沙箱行为取决于部署：单用户 `auto` 可继续运行，同时把 sandbox status 报告为 `unavailable`；如果约束不可用，`enforce` 会在工作进程启动前失败；`off` 是在可信宿主机上的显式选择。团队模式下，即使是 `auto`，边界未建立并通过自检的 Cell 也会被拒绝，`off` 同样被拒绝。参见[安全](../security.md)。
+子进程环境许可列表和单读取者协议是**契约 / 已实现**。操作系统沙箱行为取决于部署：单用户 `auto` 可继续运行，同时把 sandbox status 报告为 `unavailable`；如果约束不可用，`enforce` 会在工作进程启动前失败；`off` 是在可信宿主机上的显式选择。团队模式下，即使是 `auto`，边界未建立并通过自检的 Cell 也会被拒绝，`off` 同样被拒绝。在 Linux 上，单用户模式下 bubblewrap 沙箱中的 Cell 透过一个空层查看每个已存在的 OpenAI4S 数据目录，只能看到其中不含凭据的条目。Cell 启动后才首次出现在数据目录顶层的条目，要等其内核重启后才可见。团队模式则隐藏整个数据目录，只重新开放当前工作区、私有临时目录和该会话所需的精确只读输入。参见[安全](../security.md)。
 
 在内核沙箱下，Cell 没有原始网络。它的 HTTP(S) 只能经守护进程的回环出站代理访问网络；该代理用每个内核各自的令牌认证，并以 Host Web 工具所用的同一套出站策略检查每个目标：在默认的 `ask` 模式下，访问已启用类别之外的主机要等待域名审批，无人值守的运行则直接被拒绝。团队模式和 WSL 不提供该代理，因此那里的 Cell 没有网络。设置 `OPENAI4S_EGRESS=allowlist` 时，除非内核沙箱已强制实施、通过自检且网络被阻断，否则 Cell 在开始前就会被拒绝。
 
@@ -137,7 +137,7 @@ R 没有 `host` SDK，不能在 Cell 运行过程中跨越此边界。
 
 ### 4. 从 Web 客户端到守护进程
 
-默认绑定地址是 `127.0.0.1`。每个守护进程在任何绑定地址上都要求访问令牌，回环地址也不例外，因为本机的任何进程和用户访问的任何网页都能触及回环端口。令牌保存在 `<data_dir>/access-token`，重启后仍然有效。浏览器通过 `openai4s serve` 打开或 `openai4s url` 打印的 URL 出示一次令牌，此后持有一个 `HttpOnly` Cookie；脚本则发送 `Authorization: Bearer <token>` 或 `X-OpenAI4S-Token`。Host 头许可列表和 Origin 检查在浏览器路径上防御 DNS 重绑定与跨站请求。可选启用的团队模式用 `/login` 上的个人账号取代令牌 URL。
+默认绑定地址是 `127.0.0.1`。每个守护进程在任何绑定地址上都要求访问令牌，回环地址也不例外，因为本机的任何进程和用户访问的任何网页都能触及回环端口。令牌保存在 `<data_dir>/access-token`，重启后仍然有效。`openai4s serve` 会让浏览器打开一个带有令牌的 URL。`openai4s url` 打印的则是登录链接：其中的登录码只能在三分钟内用于一次登录，而且绝不是令牌本身。无论哪种方式，浏览器此后都持有一个 `HttpOnly` Cookie；脚本则发送 `Authorization: Bearer <token>` 或 `X-OpenAI4S-Token`。Host 头许可列表和 Origin 检查在浏览器路径上防御 DNS 重绑定与跨站请求。可选启用的团队模式用 `/login` 上的个人账号取代令牌 URL。
 
 产品设计面向可信本地用户，或通过受保护隧道访问。绑定非回环接口会扩大威胁模型，需要 TLS 终止和反向代理；令牌和团队账号都不会让守护进程变成经过加固的公网多租户服务。
 

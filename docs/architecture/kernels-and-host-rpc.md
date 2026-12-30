@@ -3,8 +3,8 @@ title: Kernels and Host RPC
 description: Python and R worker lifetimes, JSON-lines frame ownership, synchronous Python Host RPC, restart semantics, and resource-accounting limits.
 status: current
 audience: [contributors, operators]
-verified_commit: d12ab264e
-last_verified: 2026-12-07
+verified_commit: b8ae8e966
+last_verified: 2026-12-29
 owner: OpenAI4S maintainers
 ---
 
@@ -63,6 +63,8 @@ Each published Web worker generation receives a durable UUID and lifecycle recor
 
 Manual stop, session close, and an optional `OPENAI4S_KERNEL_IDLE_TTL` can release workers without deleting messages, Cells, workspaces, or artifacts. TTL zero disables automatic release. Idle sweeping refuses to release an active turn, pending approval, recovery, or active background execution.
 
+`host.exec_background(code)` runs a Cell in a Python kernel of its own and returns an `exec_id` at once. Such a background Cell shares the session's workspace, but neither side sees the other's variables. `host.exec_peek`, `host.exec_wait`, and `host.exec_interrupt` read its output, wait for it, and stop it. Stopping a turn also stops the background Cells that the agent started in it; one started from a Cell you ran in the Notebook goes on. A background Cell takes its number when it ends and is recorded on the branch on which it ran.
+
 These Web lifetime rules are **Implemented**. General namespace restoration is **Partial**: a verified recovery recipe may rebuild and validate selected state, but arbitrary live objects are not serialized.
 
 ## The language-neutral frame protocol
@@ -77,11 +79,11 @@ The manager sends one `execute` frame with a cell ID, source, origin, an optiona
 - Skill sidecar load events, which are kept only as untrusted diagnostics; and
 - one final `response` frame.
 
-A `response` or `stdout_chunk` that carries another cell's ID is not attributed to the current Cell. The response contract includes the cell ID, captured `stdout`, captured `stderr`, `error`, `interrupted`, trace information, guard information, the files the Cell read (`files_read`), and a `usage` object. The manager adds host-side fields such as the destinations the egress proxy refused for that Cell. A Web caller supplies the durable Cell ID so worker response, provenance, artifacts, and execution attempt refer to one identity.
+A `response` or `stdout_chunk` that carries another cell's ID is not attributed to the current Cell. The response contract includes the cell ID, captured `stdout`, captured `stderr`, `error`, `interrupted`, trace information, guard information, the files the Cell read (`files_read`), for Python also the workspace files it opened for writing (`files_written`), and a `usage` object. The manager adds host-side fields such as the destinations the egress proxy refused for that Cell. A Web caller supplies the durable Cell ID so worker response, provenance, artifacts, and execution attempt refer to one identity.
 
 With `OPENAI4S_EGRESS=allowlist`, the manager refuses a Cell with `egress_boundary_unavailable` before any `execute` frame is written unless the kernel's sandbox is enforced, self-tested, and network-blocked; a remote kernel is refused.
 
-`Kernel._protocol_transaction_lock` permits only one host thread to write a request and consume frames from a worker at a time. Idle variable inspection uses a dedicated request but acquires that lock without waiting; it fails Busy rather than becoming a second reader. `KernelSupervisor` coordinates identities and signals only—it does not proxy `execute` or inspect the pipe.
+`Kernel._protocol_transaction_lock` permits only one host thread to write a request and consume frames from a worker at a time. Idle variable inspection uses a dedicated request but acquires that lock without waiting; it fails Busy rather than becoming a second reader. It also fails Busy while a Cell that its caller abandoned has not answered yet. `KernelSupervisor` coordinates identities and signals only—it does not proxy `execute` or inspect the pipe.
 
 This one-reader rule is a **Contract**. Adding another reader thread, reading a response in the supervisor, or sending a second execute request while a Cell owns the transaction can desynchronize the worker.
 
@@ -128,6 +130,8 @@ The worker has two distinct locks:
 
 Only one Host RPC may be in flight from a worker. This matters if user code starts threads: concurrent SDK calls serialize at the worker transaction lock. The host-side execute loop remains the sole reader and services each `host_call` synchronously before continuing to wait for the Cell response.
 
+A Host RPC begins and ends while a Cell runs. A thread that a Cell leaves behind can still call `host` after that Cell has ended: the call waits in the worker for the next Cell and is answered while that Cell runs. It does not count as a call of that Cell, and it cannot start a background Cell. A finalizer (`__del__`) or a signal handler that calls `host` in the middle of another protocol message gets a `RuntimeError`, and what it prints there goes out after that message.
+
 Call IDs route responses. The worker tolerates a bounded number of malformed or wrong-ID inbound frames before reporting protocol desynchronization. Serialized Host-call payloads above 15 MB are rejected in the worker before transmission.
 
 The manager translates the dispatcher's single-key `{"error": message}` soft-fail value into an error-bearing `host_response`; the SDK call raises `RuntimeError`. A mapping that contains `error` plus other keys is ordinary data. Dispatcher exceptions also become error responses instead of killing the reader loop.
@@ -135,6 +139,8 @@ The manager translates the dispatcher's single-key `{"error": message}` soft-fai
 ### Capability boundary
 
 `host.*` is an RPC facade, not direct access to daemon objects. Capability families include workspace files, linked project folders, Web/data access and downloads, literature lookups (DOI checks and full text), sub-models and delegation, background execution, artifacts, skills, environments, read-only queries, plans and progress, memory, MCP, credentials, remote compute, and requests to widen network access. The Host applies the capability's permission and audit policy before returning.
+
+`host.collect()` waits for every direct child agent, while `host.collect([])` returns an empty result at once. `host.stop_child(child_id)` stops one running child.
 
 `host.submit_output(...)` is also a Host RPC. It records the scientific completion signal; it does not short-circuit the worker. The rest of the Cell transaction—including Web artifact capture and durable recording—finishes before the outer engine accepts completion.
 
@@ -152,14 +158,18 @@ R is a first-class persistent analysis worker driven by the same `Kernel` manage
 | Live output | **Implemented** as `stdout_chunk` frames | **Implemented** from host-drained fifos, capped at the first 1,000,000 bytes per stream |
 | Variable Inspector | Idle-only, safe bounded summaries | Idle-only, safe bounded summaries |
 | Object-level lineage hooks | Python-only, partial coverage | Absent; reads through common base R readers are recorded in `files_read` while a Cell evaluates |
-| Artifact discovery | Workspace diff plus Python figure capture | Workspace diff; plots must be saved to files |
+| Artifact discovery | Workspace diff plus Python figure capture | Workspace diff; a plot drawn on the default device is saved as a PNG file (`Rplot_*.png`) where this R can write PNG |
 | Runtime dependency | Selected Python interpreter | A real `Rscript`; inbound frames are parsed with `jsonlite`, and outbound JSON is escaped by hand so an R without `jsonlite` still reports a structured error |
 
 R interpreter resolution checks the selected environment's own `Rscript`, then a discovered environment named `r`, then `Rscript` on `PATH`, then any other discovered environment that carries `Rscript`. It never silently substitutes Python. If no R runtime is available, the adapter returns a soft error observation so the model can choose another action.
 
 ## Interrupt, timeout, and restart semantics
 
-`Kernel.interrupt()` sends one SIGINT to the exact worker and returns what actually happened: whether it was delivered, by which path, and why not when it failed. On Linux the signal is aimed at the worker's main thread (`tgkill`), because a process-directed signal can be consumed by a helper thread such as a BLAS pool and leave the main thread running. A sandbox adapter that pins the worker delivers it itself. A remote worker has no local PID; its transport either delivers the interrupt or the call raises instead of reporting a stop that nobody sent. Python arms a one-shot handler only around user code; an externally delivered SIGINT is reported as `interrupted=True` without pretending it is an ordinary user exception. R maps the signal to its interrupt condition. An interrupt may preserve the worker and earlier namespace when the language unwinds cleanly.
+`Kernel.interrupt()` sends one SIGINT to the exact worker and returns what actually happened: whether it was delivered, by which path, and why not when it failed. On Linux the signal is aimed at the worker's main thread (`tgkill`), because a process-directed signal can be consumed by a helper thread such as a BLAS pool and leave the main thread running. A sandbox adapter that pins the worker delivers it itself. A remote worker has no local PID; its transport either delivers the interrupt or the call raises instead of reporting a stop that nobody sent.
+
+Python raises the signal only inside user code. One that arrives earlier in the Cell is raised when that code begins, and one that arrives while the worker writes a protocol message is raised as soon as that message is written; an idle worker ignores it. An externally delivered SIGINT is reported as `interrupted=True` without pretending it is an ordinary user exception. R maps the signal to its interrupt condition. With R 3.5.0 or newer, the worker accepts one only while the Cell's own code runs, printing its values included: an earlier one waits for that code, and one that arrives between two Cells is dropped. A stopped R Cell still reports its running time and the files it read, and its plots are saved. An interrupt may preserve the worker and earlier namespace when the language unwinds cleanly.
+
+A local worker starts in a session of its own, so a signal to the daemon's process group does not reach its Cells. It starts with default SIGINT handling even when the daemon was started with SIGINT ignored. A hard kill ends the worker's whole process group, including the programs that a Cell started in it.
 
 The Web watchdog freezes a `KernelLease` before running a Cell. On timeout or cancellation it:
 
@@ -201,6 +211,7 @@ When changing worker or manager code:
 
 - keep one synchronous frame reader per concrete `Kernel`;
 - keep `_HOST_CALL_LOCK` around the complete request/response transaction;
+- begin and end a Host RPC only while a Cell runs, because between Cells the worker's main loop is the only reader of its input;
 - keep protocol writes serialized and raw stdout off the protocol descriptor;
 - preserve explicit cell IDs and one final response per execute request;
 - do not add a normal ACK dependency;

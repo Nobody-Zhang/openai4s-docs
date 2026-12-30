@@ -5,8 +5,8 @@ status: current
 audience:
   - contributors
   - operators
-verified_commit: d12ab264e
-last_verified: 2026-12-07
+verified_commit: b8ae8e966
+last_verified: 2026-12-29
 owner: OpenAI4S maintainers
 ---
 
@@ -53,7 +53,7 @@ Canonical pages carry:
 
 The website root describes `main`, and each page names the source commit it
 was last verified against. The project publishes release tags (the current
-release is v1.0.3), but this site does not publish a separate documentation
+release is v1.0.5), but this site does not publish a separate documentation
 tree per release.
 
 ## Language policy

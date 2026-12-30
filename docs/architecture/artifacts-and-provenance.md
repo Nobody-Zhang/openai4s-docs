@@ -5,8 +5,8 @@ status: current
 audience:
   - contributors
   - operators
-verified_commit: d12ab264e
-last_verified: 2026-12-07
+verified_commit: b8ae8e966
+last_verified: 2026-12-29
 owner: OpenAI4S maintainers
 ---
 
@@ -39,6 +39,11 @@ tries to backfill such a head before a later Cell or native file tool can
 overwrite it. This is a repair aid, not a substitute for checking
 `snapshot_path` when restore-grade immutability is required.
 
+The current head is the one of the open branch. Activating another branch sets
+every head to the version that this branch has, or to none. A file that arrives
+for a branch that is not open, such as the result of a remote job, gets a version
+at once, which becomes current when that branch is opened.
+
 Artifact restore never rewinds `latest_version_id` to an old row, and it
 refuses to "restore" the current head. It verifies the historical snapshot
 (trusted root, size, and SHA-256), then publishes those bytes through the same
@@ -47,9 +52,10 @@ live file are written inside the repository savepoint, a compare-and-swap on
 the expected head appends a fresh version with a lineage edge from the
 historical source version, and only then does the new head become visible. A
 handled failure leaves the previous live bytes and head unchanged. After a
-crash, the next Artifact manager start reads the durable upload journal and
-either finishes cleanup of a committed publish or restores the previous live
-file.
+crash, the next Artifact manager start reads the durable upload journal. It
+finishes a publish whose version was committed and whose bytes are still there,
+and takes any other back. A file that another program has put there or written
+to meanwhile is kept.
 
 Each version is also classified by filename as a `deliverable`, a `process`
 file (scripts, logs, copies of inputs, and top-level scratch folders), or
@@ -103,7 +109,9 @@ ctime can lag or be preserved, files up to 8 MiB also carry a SHA-256 digest;
 The scan excludes hidden paths, dependency trees such as `node_modules`,
 `site-packages` and `venv`, bytecode, package metadata directories, and nested
 Git repositories. A path is captured when it is new or its fingerprint
-differs.
+differs. Files that a refresh or a cancel brings back from a remote job are
+registered by that operation; a Cell that is running at the time does not
+register them again unless it wrote to them.
 
 This has explicit limitations:
 
@@ -137,9 +145,9 @@ relevant path before changing recovery claims.
 | Cell or `writes_files=True` native Tool | pre-scan → protect old heads → execute → post-scan → SQLite version → snapshot copy/bind | A committed version may temporarily or permanently lack a snapshot. Capture failure does not undo the original file write. |
 | Python provenance writer | writer closes/saves → `prov_record` registers a provisional version and lineage → end-of-Cell capture can finalize the same matching version with snapshot/environment data | Provenance can exist before normal capture, but failures are swallowed and the final capture can still be absent. |
 | `host.save_artifact()` | read source → copy snapshot → register/finalize version with snapshot path → later Cell capture reuses it when identity, checksum, Cell, and path match | The snapshot is removed if registration fails; cleanup is still filesystem best-effort. |
-| Web upload | refuse scope and name conflicts → stage bytes durably beside the target and write a journal → inside the repository savepoint, publish the snapshot and live file → new head becomes visible on commit | A handled failure leaves the previous live bytes, head, checksum, and version count unchanged. After a crash, the next manager start uses the journal to finish cleanup or restore the previous live file. |
+| Web upload | refuse scope and name conflicts → stage bytes durably beside the target → inside the repository savepoint, write a journal, then publish the snapshot and live file → new head becomes visible on commit | A handled failure leaves the previous live bytes, head, checksum, and version count unchanged. After a crash, the next manager start uses the journal to finish the upload or to take it back, as described above. |
 | Web text edit | compare the expected head (409 `artifact_version_conflict` on mismatch) → return the existing version when the text is unchanged → otherwise publish through the Web upload transaction above | Same as Web upload. |
-| Artifact restore | verify the historical snapshot → refuse the current head → publish through the Web upload transaction → compare-and-swap on the expected head appends a fresh version and its lineage edge | Same as Web upload; the historical row is never made current again. |
+| Artifact restore | refuse the current head → verify the historical snapshot → refuse a live file with unversioned changes → publish through the Web upload transaction → compare-and-swap on the expected head appends a fresh version and its lineage edge | Same as Web upload; the historical row is never made current again. |
 | `host.materialise_artifact()` | verify the source version's snapshot (same project only) → publish a copy through the Web upload transaction → new Artifact version in this session with a lineage edge to the source | Another session's file is never read in place, so deleting or reverting the source session does not break this session's lineage. |
 
 ## Rename and edit semantics
@@ -155,6 +163,11 @@ untouched and no version is appended. When the live file is already gone, the
 rename changes metadata only and reports `moved: false`, so the stored paths of
 older versions can then differ from the current name. Operators should inspect
 both metadata and paths before reconciling such an Artifact.
+
+All branches of a session share its Artifacts, so a rename or a deletion applies
+to each of them. While a turn, a Cell, or a background job runs in the session,
+an upload, edit, restore, rename, or deletion is refused with 409
+`trusted_capture_busy` and writes nothing.
 
 Web editing is restricted to recognized text extensions or text/JSON/CSV/XML/
 JavaScript-like media types; images, gzip streams, Office Open XML containers,
@@ -224,8 +237,9 @@ For every captured output version, OpenAI4S can also associate:
 
 - `producing_cell_id`, linking to immutable Cell source and result;
 - the actor `frame_id` and root session scope;
-- an `env_snapshot_id` containing the local runtime/package snapshot and any
-  drained remote-compute provenance;
+- an `env_snapshot_id` containing the local runtime/package snapshot and, after
+  `host.fold` or `host.score_mutations`, the machine and engine that computed the
+  result;
 - explicit input-version edges observed by provenance;
 - a restore edge when a historical version becomes a new head.
 
@@ -235,6 +249,21 @@ environment gets its own row; rows written before generations were part of the
 address carry `generation_confidence` `legacy_unverified`. Snapshots describe
 the environment observed for the producing capture; they do not reproduce a
 container or prove every dynamically loaded library was represented.
+
+A foreground Cell, background Cells, and sub-agents can change one workspace at
+once, and a file diff does not tell whose work a change is. A file therefore
+names the machine that one run used only if that run is known to have written it
+and no other did, or if it changed during a foreground Cell that nothing else ran
+beside. A run is known to have written what its Cell opened itself or wrote
+through `host`, not what a thread, a compiled library, or another program wrote.
+The files of a background Cell that a sub-agent started name no machine.
+
+Both `.ipynb` exports list, under each Cell that ran, the version that it left of
+each file (`metadata.openai4s.output_versions`); an empty list means that no
+version is confirmed. **Provenance → Code** can turn the Cells that a version
+depends on into a standalone reproduction script. The script takes a variable
+only from Cells of the same branch that had run before in the same kernel. A
+background Cell counts only for the files that it wrote.
 
 ## Contributor and operator rules
 

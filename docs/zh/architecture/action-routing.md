@@ -3,8 +3,8 @@ title: 动作路由与完成
 description: AgentEngine 的精确路由优先级、单 Cell 语义、完成信号、原生批量执行和规范供应商历史。
 status: current
 audience: [contributors, operators]
-verified_commit: d12ab264e
-last_verified: 2026-12-07
+verified_commit: b8ae8e966
+last_verified: 2026-12-29
 owner: OpenAI4S maintainers
 ---
 
@@ -33,7 +33,7 @@ flowchart TD
     History --> Terminal{"已取消、有 stop_reason 或已完成？"}
     Terminal -->|是| Finish["RunFinished"]
     Terminal -->|否| Limit{"达到轮数上限？"}
-    Limit -->|否| Prepare
+    Limit -->|否| Cancelled
     Limit -->|是| Max["结束：max_turns"]
 ```
 

@@ -2,11 +2,11 @@
 title: Operations overview
 description: Supported deployment shape, operating boundaries, and the runbook index for an OpenAI4S workbench.
 canonical: true
-last_verified: 2026-12-07
+last_verified: 2026-12-29
 verification: code-and-tests
 status: current
 audience: [operators, contributors]
-verified_commit: d12ab264e
+verified_commit: b8ae8e966
 owner: OpenAI4S maintainers
 ---
 
@@ -66,7 +66,7 @@ curl --fail --silent http://127.0.0.1:8760/health
 - the Workbench security projection after Python and R have actually started, because sandbox state is `not_started` before a worker self-test runs;
 - pending approvals, including network approvals: in the default egress mode `ask`, a request to a host outside the enabled categories waits for an answer, and an unattended run is refused;
 - unexpected standing permission rules;
-- incomplete remote jobs, which are not a durable scheduler queue.
+- incomplete remote jobs, which are not a durable scheduler queue: a job's record says `running` until somebody refreshes or cancels it, and a rented sandbox goes on billing meanwhile.
 
 ## Incident priorities
 

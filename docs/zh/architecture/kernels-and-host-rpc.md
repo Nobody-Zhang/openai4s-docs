@@ -3,8 +3,8 @@ title: 内核与 Host RPC
 description: Python 和 R 工作进程生命周期、JSON-lines 帧所有权、同步 Python Host RPC、重启语义与资源计量限制。
 status: current
 audience: [contributors, operators]
-verified_commit: d12ab264e
-last_verified: 2026-12-07
+verified_commit: b8ae8e966
+last_verified: 2026-12-29
 owner: OpenAI4S maintainers
 ---
 
@@ -63,6 +63,8 @@ Web 会话仅在控制平面工作需要时，才首次创建会话范围的 `Ho
 
 手动停止、会话关闭和可选的 `OPENAI4S_KERNEL_IDLE_TTL` 可以在不删除消息、Cell、工作区或制品的情况下释放工作进程。TTL 为零时禁用自动释放。存在活跃轮次、待审批、恢复操作或活跃后台执行时，空闲清理不会释放工作进程。
 
+`host.exec_background(code)` 在一个独立的 Python 内核中运行 Cell，并立即返回 `exec_id`。这样的后台 Cell 与会话共用工作区，但双方的变量互不可见。`host.exec_peek`、`host.exec_wait` 和 `host.exec_interrupt` 分别用于读取它的输出、等待它结束和停止它。停止一个轮次时，智能体在该轮次中启动的后台 Cell 也会停止；从你在 Notebook 中运行的 Cell 启动的则继续运行。后台 Cell 在结束时取得编号，并记录在它运行时所在的分支上。
+
 这些 Web 生命周期规则是**已实现**的。通用命名空间恢复为**部分实现**：经过验证的恢复方案可以重建并校验选定状态，但不会序列化任意实时对象。
 
 ## 语言中立的帧协议
@@ -77,11 +79,11 @@ Web 会话仅在控制平面工作需要时，才首次创建会话范围的 `Ho
 - Skill 附属文件加载事件，仅作为不可信诊断保留；以及
 - 一个最终 `response` 帧。
 
-携带其他 Cell ID 的 `response` 或 `stdout_chunk` 不会归入当前 Cell。响应契约包括 Cell ID、捕获的 `stdout`、捕获的 `stderr`、`error`、`interrupted`、跟踪信息、门控信息、Cell 读取过的文件（`files_read`）和一个 `usage` 对象。管理器还会添加 Host 侧字段，例如出站代理为该 Cell 拒绝过的目标。Web 调用方提供持久 Cell ID，使工作进程响应、溯源、制品和执行尝试引用同一身份。
+携带其他 Cell ID 的 `response` 或 `stdout_chunk` 不会归入当前 Cell。响应契约包括 Cell ID、捕获的 `stdout`、捕获的 `stderr`、`error`、`interrupted`、跟踪信息、门控信息、Cell 读取过的文件（`files_read`）、Python 还包括它为写入而打开的工作区文件（`files_written`），以及一个 `usage` 对象。管理器还会添加 Host 侧字段，例如出站代理为该 Cell 拒绝过的目标。Web 调用方提供持久 Cell ID，使工作进程响应、溯源、制品和执行尝试引用同一身份。
 
 设置 `OPENAI4S_EGRESS=allowlist` 时，除非内核沙箱已强制实施、通过自检且网络被阻断，否则管理器会在写出任何 `execute` 帧之前以 `egress_boundary_unavailable` 拒绝该 Cell；远程内核一律被拒绝。
 
-`Kernel._protocol_transaction_lock` 一次只允许一个 Host 线程向工作进程写入请求并消费帧。空闲变量检查使用专用请求，但不会等待该锁；若锁已占用，它会以 Busy 失败，而不会成为第二个读取者。`KernelSupervisor` 只协调身份和信号——不会代理 `execute` 或检查管道。
+`Kernel._protocol_transaction_lock` 一次只允许一个 Host 线程向工作进程写入请求并消费帧。空闲变量检查使用专用请求，但不会等待该锁；若锁已占用，它会以 Busy 失败，而不会成为第二个读取者。如果某个被调用方放弃的 Cell 尚未作答，变量检查同样以 Busy 失败。`KernelSupervisor` 只协调身份和信号——不会代理 `execute` 或检查管道。
 
 此单读取者规则是一个**契约**。添加其他读取线程、在监督器中读取响应，或在某个 Cell 拥有事务期间发送第二个 execute 请求，都可能使工作进程协议失去同步。
 
@@ -128,6 +130,8 @@ sequenceDiagram
 
 一个工作进程中最多只能有一个正在进行的 Host RPC。如果用户代码创建线程，这一点尤其重要：并发 SDK 调用会由工作进程事务锁串行化。Host 侧 execute 循环始终是唯一读取者，会同步处理每个 `host_call`，然后继续等待 Cell 响应。
 
+Host RPC 只在 Cell 运行期间开始和结束。Cell 遗留的线程在该 Cell 结束后仍可调用 `host`：调用会在工作进程内等待下一个 Cell，并在那个 Cell 运行期间得到应答。它不算作那个 Cell 的调用，也不能启动后台 Cell。如果终结器（`__del__`）或信号处理器在另一条协议消息写到一半时调用 `host`，会得到 `RuntimeError`；它在此时打印的内容会排在那条消息之后发出。
+
 调用 ID 用于路由响应。在报告协议失去同步之前，工作进程会容忍数量有限的畸形或 ID 错误入站帧。序列化 Host 调用载荷超过 15 MB 时，工作进程会在传输前拒绝。
 
 管理器会将调度器返回的单键 `{"error": message}` 软失败值转换成带错误的 `host_response`；SDK 调用会抛出 `RuntimeError`。如果映射除 `error` 外还包含其他键，则视为普通数据。调度器异常也会变成错误响应，而不会终止读取循环。
@@ -135,6 +139,8 @@ sequenceDiagram
 ### 能力边界
 
 `host.*` 是 RPC 门面，而不是对守护进程对象的直接访问。能力系列包括工作区文件、已关联的项目文件夹、Web/数据访问与下载、文献查询（DOI 核对与全文）、子模型与委派、后台执行、制品、Skills、环境、只读查询、计划与进度、记忆、MCP、凭据、远程计算，以及扩大网络访问的请求。Host 会在返回前应用相应能力的权限与审计策略。
+
+`host.collect()` 等待所有直接子智能体，而 `host.collect([])` 立即返回空结果。`host.stop_child(child_id)` 停止一个正在运行的子智能体。
 
 `host.submit_output(...)` 也是一个 Host RPC。它记录科学完成信号，但不会使工作进程短路。Cell 事务其余部分——包括 Web 制品捕获和持久记录——会在外层引擎接受完成前结束。
 
@@ -151,15 +157,19 @@ R 是一个一等的持久分析工作进程，由同一个 `Kernel` 管理器�
 | Cell 内完成 | `host.submit_output(...)` | 不提供 |
 | 实时输出 | 以 `stdout_chunk` 帧**已实现** | 经由 Host 排空的 fifo **已实现**，每个流上限为前 1,000,000 字节 |
 | 变量检查器 | 仅空闲时，安全有界摘要 | 仅空闲时，安全有界摘要 |
-| 对象级谱系钩子 | 仅 Python，部分覆盖 | 不提供；Cell 求值期间，经常用 base R 读取函数读取的文件会记入 `files_read` |
-| 制品发现 | 工作区差异加 Python 图形捕获 | 工作区差异；绘图必须保存到文件 |
+| 对象级谱系钩子 | 仅 Python，部分覆盖 | 不提供；Cell 求值期间，通过常见的 base R 读取函数读取的文件会记入 `files_read` |
+| 制品发现 | 工作区差异加 Python 图形捕获 | 工作区差异；在该 R 能写 PNG 时，画在默认设备上的绘图会保存为 PNG 文件（`Rplot_*.png`） |
 | 运行时依赖 | 选定的 Python 解释器 | 真正的 `Rscript`；入站帧用 `jsonlite` 解析，出站 JSON 手工转义，因此没有 `jsonlite` 的 R 仍能报告结构化错误 |
 
 R 解释器解析依次检查选定环境自身的 `Rscript`、发现的名为 `r` 的环境、`PATH` 上的 `Rscript`，最后是其他带有 `Rscript` 的已发现环境。它绝不会静默地用 Python 替代。如果没有可用 R 运行时，适配器会返回软错误观察，让模型选择其他动作。
 
 ## 中断、超时与重启语义
 
-`Kernel.interrupt()` 向确切工作进程发送一次 SIGINT，并返回实际发生的情况：是否送达、经由哪条路径，以及失败时的原因。在 Linux 上，信号直接投向工作进程的主线程（`tgkill`），因为发往进程的信号可能被 BLAS 线程池等辅助线程消费，使主线程继续运行。固定了工作进程身份的沙箱适配器会自行投递该信号。远程工作进程在本地没有 PID；要么由其传输层投递中断，要么调用直接抛出异常，而不会报告一次实际上没人发送的停止。Python 只在用户代码执行期间启用一次性处理器；外部发出的 SIGINT 会报告为 `interrupted=True`，而不会假装它是普通用户异常。R 会将信号映射到其中断条件。如果语言能够干净展开，中断可能保留工作进程及其先前命名空间。
+`Kernel.interrupt()` 向确切工作进程发送一次 SIGINT，并返回实际发生的情况：是否送达、经由哪条路径，以及失败时的原因。在 Linux 上，信号直接投向工作进程的主线程（`tgkill`），因为发往进程的信号可能被 BLAS 线程池等辅助线程消费，使主线程继续运行。固定了工作进程身份的沙箱适配器会自行投递该信号。远程工作进程在本地没有 PID；要么由其传输层投递中断，要么调用直接抛出异常，而不会报告一次实际上没人发送的停止。
+
+Python 只在用户代码内部抛出该信号。在 Cell 中更早到达的信号会等到用户代码开始时抛出，在协议消息写到一半时到达的信号会在该消息写完后立即抛出；空闲的工作进程会忽略它。外部发出的 SIGINT 会报告为 `interrupted=True`，而不会假装它是普通用户异常。R 会将信号映射到其中断条件。在 R 3.5.0 或更新版本中，工作进程只在 Cell 自身的代码运行期间（包括打印其值）接受中断：更早到达的中断会等到这段代码运行时才生效，两个 Cell 之间到达的则被丢弃。被停止的 R Cell 仍会报告运行时间和读取过的文件，其绘图也会保存。如果语言能够干净展开，中断可能保留工作进程及其先前命名空间。
+
+本地工作进程在自己的会话（session）中启动，因此发给守护进程所在进程组的信号不会触及它的 Cell。即使守护进程启动时忽略了 SIGINT，工作进程启动时仍使用默认的 SIGINT 处理。强制终止会结束该工作进程的整个进程组，包括 Cell 在其中启动的程序。
 
 Web 看门狗会在运行 Cell 前冻结一个 `KernelLease`。超时或取消时，它会：
 
@@ -201,6 +211,7 @@ R 不会按 Cell 重置其进程高水位。因此 `peak_rss_kb` 可能反映先
 
 - 每个具体 `Kernel` 保持一个同步帧读取者；
 - 在完整请求/响应事务期间持续持有 `_HOST_CALL_LOCK`；
+- 只在 Cell 运行期间开始和结束 Host RPC，因为在两个 Cell 之间，工作进程的主循环是其输入的唯一读取者；
 - 保持协议写入串行化，原始 stdout 不得进入协议描述符；
 - 为每个 execute 请求保留显式 Cell ID 和一个最终响应；
 - 不要增加正常 ACK 依赖；

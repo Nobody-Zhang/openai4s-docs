@@ -7,8 +7,8 @@ audience:
   - contributors
   - operators
   - users
-verified_commit: d12ab264e
-last_verified: 2026-12-07
+verified_commit: b8ae8e966
+last_verified: 2026-12-29
 owner: OpenAI4S maintainers
 hero:
   name: OpenAI4S
@@ -34,7 +34,7 @@ features:
   - title: 如实标注状态
     details: 对已实现、部分实现、原型、计划中和历史能力进行明确标注。
   - title: 标准库参考
-    details: 内核内 <code>host</code> 库、原生工具、CLI 与配置变量的 API 参考，由 v1.0.3 源码生成。
+    details: 内核内 <code>host</code> 库、原生工具、CLI 与配置变量的 API 参考，由 v1.0.5 源码生成。
     link: https://openai4s.org/std/zh/
     linkText: 打开参考文档
     target: _self

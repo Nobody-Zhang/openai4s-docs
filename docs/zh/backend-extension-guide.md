@@ -4,14 +4,14 @@ description: 新增控制平面、内核、存储与 Web 行为时应将代码�
 outline: deep
 status: current
 audience: [contributors]
-verified_commit: d12ab264e
-last_verified: 2026-12-07
+verified_commit: b8ae8e966
+last_verified: 2026-12-29
 owner: OpenAI4S maintainers
 ---
 
 # 后端扩展指南
 
-> 已于 2026-12-07 对照仓库修订版 `d12ab264e` 验证。
+> 已于 2026-12-29 对照仓库修订版 `b8ae8e966` 验证。
 
 OpenAI4S 有两个行动平面；新增行为应归属何处，取决于一条规则：
 
@@ -122,8 +122,9 @@ class CreateExperimentTool(Tool):
 
 应为类行为与策略元数据添加直接测试；如果 wire 契约发生变化，还要为 provider-neutral 的调用/结果组
 添加 Engine 测试。如果工具会修改工作区文件，请声明 `writes_files = True`。Web 控制适配器随后会为
-每个原生调用分别创建快照，并把每个发生变化的文件/版本注册为 Artifact。不要在 dispatcher 中加入
-Artifact 捕获：内核侧的 `host.write_file()` 已由 Cell 事务捕获，否则会被重复注册。
+每个原生调用分别创建快照，并把每个发生变化的文件/版本注册为 Artifact。远程计算的 job 工具
+（`compute_result`、`compute_cancel` 与 `compute_close`）则按名称注册 job 带回的文件。不要在
+dispatcher 中加入 Artifact 捕获：内核侧的 `host.write_file()` 已由 Cell 事务捕获，否则会被重复注册。
 
 `finalize_response` 有意不放入 `TOOL_TYPES`。它的 schema、校验与完成记录位于
 `openai4s/agent/finalize.py`；不要再注册同名工具，也不要让插件代码绕过 Engine 路由。
@@ -162,6 +163,12 @@ def _m_create_experiment(self, spec: dict) -> dict:
 
 仅在既定的 soft-fail 契约中返回 `{"error": message}`。未捕获的异常会在内核协议边界被转换。
 不要在服务内部重复权限、审计、重放或注入策略；所有调用本来就会经过 dispatcher 封装层。
+
+[标准库参考手册](https://openai4s.org/std/zh/)由代码包生成；其中由人编写的部分与代码不一致时，
+`tests/test_std_book.py` 会失败。新的 `host` 函数需要 docstring、`docs/std/book.json` 中的分组、
+`docs/std/zh.md` 中的中文小节，以及 `docs/std/examples.md` 中的示例；新的原生工具需要中文小节。
+英文说明改变时，对应的中文小节也必须更新。`uv run python scripts/build_std_book.py --check`
+会列出缺少的内容。
 
 ## 添加持久化数据
 
@@ -252,6 +259,9 @@ HTTP 和 WebSocket 代码只是适配器。有状态行为应放在 `openai4s/se
 科学执行必须进入 `WebExecutionCoordinator`：提交 owner（`agent`、`user_repl`、`lifecycle` 或
 `recovery`），等待 FIFO 准入，绑定确切的 `KernelLease`，并在发布前标记为 finalizing。
 取消和中断适配器必须要求确切的 execution ID 与 owner 组合；绝不能重新引入会话级的宽泛中断。
+尚未轮到就被取消的请求返回 `409 execution_cancelled`；在那时被取消的消息或 Cell 返回 `200`，
+其结果中为 `status: "cancelled"`。等待期间会话已切换到另一个分支的请求返回
+`409 branch_changed`。
 
 Checkpoint/revert、recovery projection、Timeline、Notebook 导出和 renderer 选择应置于
 `SessionDomainService` 之后。它们的算法已经独立于 HTTP 实现，Gateway 路由只是通往该服务的轻量

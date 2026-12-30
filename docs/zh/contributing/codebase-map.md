@@ -4,8 +4,8 @@ description: 面向 OpenAI4S 贡献者的职责归属与变更路由地图。
 status: current
 audience:
   - contributors
-verified_commit: d12ab264e
-last_verified: 2026-12-07
+verified_commit: b8ae8e966
+last_verified: 2026-12-29
 owner: OpenAI4S maintainers
 ---
 
@@ -61,7 +61,7 @@ flowchart LR
 | 执行所有权 | FIFO 准入、精确 owner/lease 取消、watchdog | `execution/`、`server/execution_coordinator.py` | coordinator 与 watchdog 测试 |
 | 持久化 | 单一 SQLite owner、只能前进的 schema migration、repository 组合 | `store.py`、`storage/`、`storage/migrations.py` | Store 与 repository 测试 |
 | Web 工作台 | REST/WS 组合、会话服务、Artifact 捕获 | `server/`、`server/webui/` | Gateway、会话服务、静态契约与浏览器冒烟测试 |
-| 工作台 UI | 默认的 Preact/TypeScript 客户端，构建到 `server/webui/dist/` | `frontend/src/` | Vitest、类型检查、构建与浏览器测试 |
+| 工作台 UI | 默认的 Preact/TypeScript 客户端，构建到 `server/webui/dist/` | `frontend/src/` | Vitest（含 `frontend/src/properties/` 中的属性测试）、类型检查、构建与浏览器测试 |
 | 安全边界 | OS 沙箱适配器、出站策略与代理、secret broker、代码/注入/生物安全筛查器 | `security/`、`egress.py` | `tests/test_security.py`、沙箱、出站与 secret-broker 测试 |
 | 平台集成 | 远程计算和沙箱化 worker runtime | `compute/`、`openai4s_compute_provider/`、平台 Skills | compute、capability probe、安全及显式启用的外部测试 |
 | Skills | 内置配方、user/project overlay、sidecar bootstrap | `skills/`、`skills_loader/` | Skill discovery、产品表面、版本和 sidecar 测试 |
@@ -72,6 +72,7 @@ flowchart LR
 | 运维 | 更新检查与安装、遥测、诊断、doctor、工作流基准 | `update/`、`telemetry/`、`diagnostics.py`、`doctor.py`、`benchmark/` 与 `workflows/` | `test_update_*`、`test_telemetry_*`、`test_diagnostics*`、`test_doctor.py`、`test_benchmark_*` |
 | 实验性判断 | 默认关闭的语义判断层 | `judgment/`、`host/judgment.py` | `test_judgment_*` 测试集 |
 | 容器部署 | 镜像、Compose、Kubernetes manifest | `Dockerfile`、`compose.yaml`、`deploy/` | `tests/test_container_deployment.py`、`scripts/container_smoke.sh` |
+| 标准库参考手册 | 自动生成的 `host` 库、原生工具、CLI 与环境变量参考手册中由人编写的部分 | `docs/std/`、`scripts/build_std_book.py` | `tests/test_std_book.py` |
 
 ## 兼容性边界
 

@@ -5,8 +5,8 @@ status: current
 audience:
   - contributors
   - operators
-verified_commit: d12ab264e
-last_verified: 2026-12-07
+verified_commit: b8ae8e966
+last_verified: 2026-12-29
 owner: OpenAI4S maintainers
 ---
 
@@ -112,6 +112,10 @@ flowchart LR
 | 公开消息 | `message_cursor` | 物理行数边界，会规范化为最后一条被纳入记录的、从零开始的 `seq`。 |
 | Cell / Notebook | `cell_cursor` | 包含端点的 `state_revision`（对历史数据回退使用 `cell_index`）。 |
 
+Cell 所属的分支由其执行尝试对应的动作组给出。后台 Cell 在结束时才被记录，且没有执行尝试，
+因此由 `execution_log.branch_id` 记录它运行时所在的分支。没有任何记录能确定分支的 Cell
+归入第一条分支。
+
 回退会追加一个带有 `history_projection` 描述符的新检查点。被放弃区间的行仍留在 SQLite
 中用于审计，但分支感知读取器会排除它们，只追加在所记录恢复边界之后产生的新行。因此，直接
 读取 `messages`、`execution_log` 或 `action_groups` 的代码可能会看到活动分支有意隐藏的
@@ -124,8 +128,8 @@ flowchart LR
 `check_same_thread=False`；进程内访问由共享锁串行化，而不是由 SQLite 默认的线程检查完成。
 
 该设计为复合存储库提供了一个有用边界：检查点行、其结构化状态快照和分支头更新可以
-一起提交；分支激活可以在一个 SQLite 事务中更新选中分支、对话策略、Artifact 头、环境固定
-配置以及可恢复的结构化状态。
+一起提交；分支激活可以在一个 SQLite 事务中更新选中分支、Artifact 头、环境固定配置以及
+可恢复的结构化状态。回退还会在同一事务中放回会话自身的能力开关与权限规则。
 
 这项保证止于进程边界：
 
@@ -146,15 +150,15 @@ flowchart LR
 
 ## Schema 版本与升级
 
-数据库在 `PRAGMA user_version` 中记录其 schema 版本；本提交使用 schema 52。编号迁移连同
+数据库在 `PRAGMA user_version` 中记录其 schema 版本；本提交使用 schema 54。编号迁移连同
 校验和记录在 `schema_migrations` 中，所有待执行步骤都在同一个显式事务中运行。因此数据库
 要么完整处于新版本，要么仍完整处于旧版本：某一步失败会回滚，重新运行升级是安全的。
 
 迁移之前，Store 会运行 `PRAGMA integrity_check`，并拒绝升级已损坏的数据库。随后它使用
 SQLite 的 backup API 将数据库复制为 `openai4s.db.v<old>.bak`。升级提交后，该副本被重命名为
 `openai4s.db.pre-upgrade.bak`，并替换此前升级保留的副本，因此最多只保留一份。失败的升级会
-保留它自己的 `.v<old>.bak` 副本，并且不改动已保留的那一份。如果升级应用了会删除数据的迁移
-（schema 33 步骤会脱敏审计日志中的原始 `judge` 状态），则不保留副本，并删除之前保留的副本。
+保留它自己的 `.v<old>.bak` 副本，并且不改动已保留的那一份。如果升级应用了 schema 33 步骤
+（它会脱敏审计日志中的原始 `judge` 状态），则不保留副本，并删除之前保留的副本。
 保留的副本包含数据库中的全部内容，包括其中存储的凭据；它只是数据库副本，不是数据目录的备份。
 
 运行中的程序绝不会写入比自身更新的数据库。只读预检与正式连接都会在任何写入之前抛出
@@ -166,7 +170,7 @@ SQLite 的 backup API 将数据库复制为 `openai4s.db.v<old>.bak`。升级提
 | 资源 | 所有者 | 提交/发布点 |
 |---|---|---|
 | SQLite 记录 | `Store` 和 `storage/` 存储库 | 存储库或复合服务事务提交。 |
-| 实时工作区 | 内核、文件工具、Artifact 管理器、Workspace CAS 恢复 | 单个文件系统写入或 `os.replace`；多文件操作并非全有或全无。 |
+| 实时工作区 | 内核、文件工具、Artifact 管理器、Workspace CAS 恢复 | 单个文件系统写入或 `os.replace`；多文件恢复并非全有或全无。只有空的分支文件夹会先在旁边填充好，再重命名到位。 |
 | Artifact 快照字节 | Artifact 管理器或 Host 数据服务 | 根据具体路径，在单独的 SQLite 绑定之前或之后复制/写入文件。 |
 | Python/R 命名空间 | worker 进程和 `KernelSupervisor` | 指向实时 worker 的指针；命名空间状态随该 worker 消失。 |
 | 恢复候选项 | 恢复编排器 | 仅在候选项验证后发布；日志条目单独提交。 |

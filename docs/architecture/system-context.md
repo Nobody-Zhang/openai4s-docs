@@ -3,8 +3,8 @@ title: System context and boundaries
 description: Processes, external systems, durable data, trust boundaries, and deployment implications for OpenAI4S contributors and operators.
 status: current
 audience: [contributors, operators]
-verified_commit: d12ab264e
-last_verified: 2026-12-07
+verified_commit: b8ae8e966
+last_verified: 2026-12-29
 owner: OpenAI4S maintainers
 ---
 
@@ -123,7 +123,7 @@ This is a **Contract**. A new provider adapter must normalize calls without disc
 
 Workers receive a rebuilt allowlisted environment rather than a copy of the daemon environment. Provider keys, cloud credentials, OAuth data, and loader-injection variables must not leak through ordinary inheritance. The manager communicates over a JSON-per-line pipe isolated from user stdout.
 
-The child environment allowlist and one-reader protocol are **Contract / Implemented**. OS sandbox behavior is deployment-dependent: single-user `auto` may continue while reporting sandbox status `unavailable`, `enforce` fails before worker start if confinement is unavailable, and `off` is an explicit trusted-host choice. In team mode a Cell is refused unless its boundary is established and self-tested, even under `auto`, and `off` is refused. See [Security](../security.md).
+The child environment allowlist and one-reader protocol are **Contract / Implemented**. OS sandbox behavior is deployment-dependent: single-user `auto` may continue while reporting sandbox status `unavailable`, `enforce` fails before worker start if confinement is unavailable, and `off` is an explicit trusted-host choice. In team mode a Cell is refused unless its boundary is established and self-tested, even under `auto`, and `off` is refused. On Linux, a single-user bubblewrap Cell sees each existing OpenAI4S data directory through an empty layer that shows only the entries that hold no credential. An entry that first appears at the top of a data directory after the Cell started shows only once its kernel restarts. In team mode the whole data directory is hidden instead, and only the current workspace, the private temporary directory, and the exact read-only inputs of the session are shown again. See [Security](../security.md).
 
 Under the kernel sandbox a Cell has no raw network. Its HTTP(S) reaches the network only through the daemon's loopback egress proxy, which authenticates each kernel with its own token and checks every destination against the same egress policy the Host web tools use: in the default `ask` mode a host outside the enabled categories waits on a domain approval, and an unattended run is refused. The proxy is not offered in team mode or on WSL, so Cells there have no network. With `OPENAI4S_EGRESS=allowlist`, a Cell is refused before it starts unless the kernel's sandbox is enforced, self-tested, and network-blocked.
 
@@ -137,7 +137,7 @@ R has no `host` SDK and cannot cross this boundary mid-cell.
 
 ### 4. Web client to daemon
 
-The default bind is `127.0.0.1`, and every daemon requires its access token on every bind, loopback included, because any local process or visited web page can reach a loopback port. The token is stored in `<data_dir>/access-token` and survives restarts. A browser presents it once through the URL that `openai4s serve` opens or `openai4s url` prints, then holds an `HttpOnly` cookie; scripts send `Authorization: Bearer <token>` or `X-OpenAI4S-Token`. A Host-header allowlist and the Origin check defend the browser path against DNS rebinding and cross-site requests. Opt-in team mode replaces the token URL with per-person accounts at `/login`.
+The default bind is `127.0.0.1`, and every daemon requires its access token on every bind, loopback included, because any local process or visited web page can reach a loopback port. The token is stored in `<data_dir>/access-token` and survives restarts. `openai4s serve` opens the browser at a URL that carries the token. `openai4s url` prints a sign-in link instead: its code works for one sign-in within three minutes and is never the token itself. Either way the browser then holds an `HttpOnly` cookie; scripts send `Authorization: Bearer <token>` or `X-OpenAI4S-Token`. A Host-header allowlist and the Origin check defend the browser path against DNS rebinding and cross-site requests. Opt-in team mode replaces the token URL with per-person accounts at `/login`.
 
 The product is designed for a trusted local user or access through a protected tunnel. Binding to a non-loopback interface expands the threat model and needs TLS termination and a reverse proxy; neither the token nor team accounts turn the daemon into a hardened public multi-tenant service.
 

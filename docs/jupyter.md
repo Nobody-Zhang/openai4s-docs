@@ -4,14 +4,14 @@ description: Standalone Jupyter bridge behavior and the boundaries it does not c
 outline: deep
 status: current
 audience: [contributors, operators, users]
-verified_commit: d12ab264e
-last_verified: 2026-12-07
+verified_commit: b8ae8e966
+last_verified: 2026-12-29
 owner: OpenAI4S maintainers
 ---
 
 # Optional Jupyter compatibility
 
-> Verified against repository revision `d12ab264e` on 2026-12-07.
+> Verified against repository revision `b8ae8e966` on 2026-12-29.
 
 OpenAI4S can expose its existing Python/R scientific workers to ordinary
 Jupyter clients through an **optional standalone adapter**. The adapter is not

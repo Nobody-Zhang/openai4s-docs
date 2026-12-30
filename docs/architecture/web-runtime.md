@@ -3,8 +3,8 @@ title: Web runtime
 description: Web-session ownership, FIFO tickets, turn-lock migration, exact-lease watchdogs, Cell transaction ordering, WebSocket events, and completion projection.
 status: current
 audience: [contributors, operators]
-verified_commit: d12ab264e
-last_verified: 2026-12-07
+verified_commit: b8ae8e966
+last_verified: 2026-12-29
 owner: OpenAI4S maintainers
 ---
 
@@ -84,6 +84,7 @@ Submission appends to the session queue and promotes the head when no active tic
 - Cancelling a running ticket requires the same exact identity. It sets that ticket's cancellation signal and the compatible session event.
 - A process signal is delivered only if the running ticket currently has a bound frozen lease. The supervisor revalidates that lease before interrupting.
 - A user-REPL Stop does not fall back to stopping an Agent execution when no exact REPL ticket exists.
+- Stopping a kernel cancels every queued ticket first, then the running one, and its answer lists the queued ones in `cancelled_queued`. A queued message or Cell ends as cancelled. Another request that waits, such as a kernel start, answers `409 execution_cancelled`, or `409 branch_changed` when the session has switched to another branch meanwhile.
 
 Exact ownership is **Contract / Implemented**. Broad session-level interruption exists only as a legacy resolution helper that first resolves the current exact owner; new endpoints must require explicit identity.
 
@@ -99,7 +100,7 @@ The lock order is strict:
 
 No path may hold `turn_lock` while waiting for FIFO admission. `_session_execution` also recognizes nested work on the current thread and reuses both the admitted ticket and barrier instead of deadlocking itself.
 
-Stop has an additional `admission_lock`, `stop_requested`, and `stop_finished` handshake. It reserves lifecycle admission against new messages, exposes cancellation before waiting for `turn_lock`, then stops exact slots after the old protocol reader leaves. Idle release uses FIFO admission plus a non-blocking `turn_lock` attempt and rechecks every blocker; it skips cleanup rather than waiting behind legacy work.
+Stop has an additional `admission_lock`, `stop_requested`, and `stop_finished` handshake. It reserves lifecycle admission against new messages, exposes cancellation before waiting for `turn_lock`, then stops exact slots after the old protocol reader leaves. An execution that has already been admitted does not wait for a Stop behind it: it goes on, sees its cancellation, and ends. Idle release uses FIFO admission plus a non-blocking `turn_lock` attempt and rechecks every blocker; it skips cleanup rather than waiting behind legacy work.
 
 This coexistence is **Implemented**, but the duplicate barrier is a **compatibility constraint**, not a second scheduling model. Contributors must preserve admission-before-lock ordering until all legacy holders are removed.
 
@@ -124,10 +125,10 @@ The timeout policy and lease checks are **Implemented**. Signal delivery and wor
 
 `CellExecutionService` owns the normal Web Cell order. For a visible streaming Agent or developer-REPL Cell:
 
-1. Acquire the session's capture lease; a racing background capture refuses the Cell before any Cell ID, attempt, or workspace side effect exists.
-2. Increment the session's monotonic Cell/state revision and allocate a server Cell ID.
-3. Allocate and mark a durable execution attempt before language preparation.
-4. Run the posture-independent half of Skill network admission, so a refused Skill's bootstrap never executes (terminal state `skill_network_refused`).
+1. Acquire the session's capture lease. With `OPENAI4S_STAGE1_TRUSTED_DELIVERY` on (it is off by default), the Cell is refused here while a background Cell still runs, before any Cell ID, attempt, or workspace side effect exists.
+2. Allocate a server Cell ID.
+3. Allocate and mark a durable execution attempt before language preparation. The Store takes the session's next monotonic Cell/state revision in the same step, so the Cell does not share its number with a background Cell that ends at that moment.
+4. Run the posture-independent half of Skill network admission, so a refused Skill's bootstrap never executes (terminal state `skill_network_refused`). A Cell that has been cancelled by now is recorded as `interrupted`, and no kernel is started for it.
 5. Prepare the requested language, acquire its generation, and bind that generation to the attempt.
 6. Emit `notebook_cell_start` and compatible activity events.
 7. Snapshot the workspace, protect current artifact versions, and run the agent-cell safety gate; then refuse the Cell if its runtime is unavailable or, in `allowlist` egress mode, if the worker's sandbox cannot prove a raw-network block.
@@ -144,6 +145,8 @@ The ordering makes several truthfulness properties explicit:
 - an Agent safety refusal, a Skill network refusal, or an egress-boundary refusal is represented as a non-executed Cell transaction with its own terminal state (for example `safety_refused`);
 - artifact capture and the durable Cell record complete before a Python submission can finish the outer run; and
 - transient WebSocket output may be bounded without truncating the stored worker result.
+
+A background Cell (`host.exec_background`) goes through neither this transaction nor the queue. It has no attempt. When it ends, it takes its revision together with its execution-log row, on the branch on which it ran.
 
 ### Completion-only submission Cells
 
@@ -175,7 +178,7 @@ Structured completion and visible assistant text are related but different recor
 4. avoids repeating summary text already streamed before the action;
 5. persists each visible assistant prose block with ordering timestamps;
 6. emits an execution `finalizing` state;
-7. when automatic review applies (a completed turn that ran a Cell or changed a file), opens the Reviewer card and reads its evidence inside the turn; the verdict arrives in the background after the turn ends, and becomes a follow-up turn only if the session has not moved on;
+7. when automatic review applies (a completed turn that ran a Cell or changed a file), opens the Reviewer card and reads its evidence inside the turn; the verdict arrives in the background after the turn ends, and becomes a follow-up turn only if the session has not moved on (a card that is still running when the daemon restarts ends as unavailable);
 8. updates the durable frame status;
 9. leaves the inner session-execution scope; a direct invocation completes its FIFO ticket here, while a queued `MessageJob` still owns the outer ticket;
 10. emits the historical terminal `frame_update`; and
@@ -189,7 +192,7 @@ This completion projection is **Contract / Implemented**. Artifact links reflect
 
 ## Native Tool writes in Web sessions
 
-Native Tool classes that declare `writes_files=True` execute inside a per-call workspace capture wrapper. The wrapper diffs the workspace and immediately registers new artifact versions, including multiple edits of the same path across calls. This boundary is around model-originated control Tools, not the shared `HostDispatcher`, so a Python `host.write_file(...)` is captured by the surrounding Cell transaction exactly once.
+Native Tool classes that declare `writes_files=True` execute inside a per-call workspace capture wrapper. The wrapper diffs the workspace and immediately registers new artifact versions, including multiple edits of the same path across calls. Calls that bring files back from a remote job (`compute_result`, `compute_cancel`, `compute_close`) register only the files that came back, not whatever else changed in the workspace meanwhile. This boundary is around model-originated control Tools, not the shared `HostDispatcher`, so a Python `host.write_file(...)` is captured by the surrounding Cell transaction exactly once.
 
 This distinction is **Implemented** and must be preserved when adding a mutating Tool.
 
@@ -211,7 +214,7 @@ A reopened session may recreate its in-memory `SessionState`, dispatcher, and wo
 - Manual Notebook cells are off by default. Settings → General (`PUT /api/v1/notebook/settings`) turns them on, and `OPENAI4S_NOTEBOOK_REPL=1` forces them on. With them off, mutating Notebook kernel routes are rejected; the Notebook remains a read-only execution trace.
 - `OPENAI4S_CELL_TIMEOUT` controls the Cell watchdog, not the total agent-turn duration.
 - `OPENAI4S_KERNEL_IDLE_TTL` (seconds; unset or `0` disables it) optionally releases both language slots only after barrier-safe blocker checks.
-- Stopping a kernel preserves durable session content but clears live namespaces.
+- Stopping a kernel also cancels the messages and Cells queued in the session. It preserves durable session content but clears live namespaces.
 - The workbench is the committed Vite build in `openai4s/server/webui/dist/`; a change under `frontend/` needs `npm run build` before the daemon serves it. `OPENAI4S_WEBUI=legacy` serves the frozen `app.js` UI instead.
 
 ## Status summary

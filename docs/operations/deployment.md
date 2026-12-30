@@ -2,11 +2,11 @@
 title: Deployment
 description: Deploy the public static documentation and operate the OpenAI4S workbench as two separate services.
 canonical: true
-last_verified: 2026-12-07
+last_verified: 2026-12-29
 verification: code-and-tests
 status: current
 audience: [operators, contributors]
-verified_commit: d12ab264e
+verified_commit: b8ae8e966
 owner: OpenAI4S maintainers
 ---
 
@@ -62,7 +62,7 @@ Exact `root`/`alias` paths are deployment-specific. Validate them with the serve
 
 ## Installation channels
 
-Each release is published through the channels below. The desktop packages and the container image bring their own Python; PyPI and source installs use the host's.
+Each release is published through the channels below; the current one is [1.0.5](https://github.com/PKU-YuanGroup/OpenAI4S/releases/tag/v1.0.5). The desktop packages and the container image bring their own Python; PyPI and source installs use the host's.
 
 | Channel | What it contains | Operator notes |
 |---|---|---|
@@ -70,7 +70,7 @@ Each release is published through the channels below. The desktop packages and t
 | Linux x86_64 tarball | A relocatable directory with embedded Python and the science stack; `./OpenAI4S` starts it and the optional `install.sh` is per-user | Install bubblewrap so Cells run sandboxed. arm64 Linux uses PyPI. |
 | Windows x86_64 ZIP | A Windows launcher plus the same Linux tarball, installed and run inside WSL2 | Needs WSL2 (Ubuntu 24.04 is the baseline) and bubblewrap 0.8.0 or newer. Native Windows refuses to start a kernel. |
 | PyPI `openai4s` | The zero-dependency core; the `science` extra adds the scientific stack | Python 3.11 or newer. The R kernel needs a conda-family manager and `openai4s setup`. |
-| GHCR `ghcr.io/pku-yuangroup/openai4s` | A linux/amd64 image: Debian-slim CPython 3.14, the wheel, and the `science` extra | Pin the release tag; see [Containers and Kubernetes](#containers-and-kubernetes). |
+| GHCR `ghcr.io/pku-yuangroup/openai4s` | A linux/amd64 image: Debian-slim CPython 3.14, the wheel, and the `science` extra | Pin the release tag, `1.0.5`; `latest` follows later releases. See [Containers and Kubernetes](#containers-and-kubernetes). |
 | Source checkout | `git clone --recursive` and `./setup.sh` | Python 3.11 or newer and `uv`; see below. |
 
 The product repository's [supported platforms](https://github.com/PKU-YuanGroup/OpenAI4S/blob/main/docs/platforms.md) page records the support tier of each operating system and the per-release validation of each package.
@@ -177,7 +177,7 @@ docker run -d --name openai4s --platform linux/amd64 \
   -p 127.0.0.1:8760:8760 \
   -v openai4s-data:/data \
   -e OPENAI4S_SECRET_LLM_LLM_API_KEY="$OPENAI4S_LLM_API_KEY" \
-  ghcr.io/pku-yuangroup/openai4s:<release>
+  ghcr.io/pku-yuangroup/openai4s:1.0.5
 docker exec openai4s openai4s url
 ```
 
@@ -211,6 +211,7 @@ Operator constraints:
 - The bind address is still the security boundary. Team mode adds accounts; it does not make the daemon safe to expose. Reach it through an SSH tunnel, or through a TLS reverse proxy that forwards to the loopback bind, rewrites `Host` to the loopback upstream, and names each public browser origin in `OPENAI4S_TRUSTED_PROXY_ORIGINS`.
 - Team-mode Cells must run inside a self-tested Seatbelt or bubblewrap boundary that hides the data directory and other members' areas; on Linux they start under bubblewrap. If the boundary cannot be established the Cell is refused, even with `OPENAI4S_KERNEL_SANDBOX=auto`, and `off` is refused. Team-mode Cells have no network.
 - This isolates OpenAI4S-managed session and personal data. It is not hostile same-UID containment: use separate OS accounts, containers, or VMs when members must be isolated from each other at the host-filesystem level.
+- An upload, or a DataPro result that the server keeps, goes only into a session the member controls, a project in which they could start a session, or the shared `default` project. `default` is open to every member until an admin lists some on it or a guest redeems an invite for it; then it takes files only from those listed and from whoever owns a session in it.
 - Linked local project folders are available only on a standalone loopback daemon, not in team mode.
 
 `OPENAI4S_DATA_ROOTS` adds an optional shared file area with read-only and per-member writable roots, and `<data dir>/cluster.toml` describes batch-scheduler profiles for `openai4s cluster`. The built-in Local and Slurm backends refuse interactive session placement (`409 remote_isolation_required`). The product repository's [team server guide](https://github.com/PKU-YuanGroup/OpenAI4S/blob/main/docs/team-server.md) is the operator procedure.
@@ -237,13 +238,22 @@ Use release directories so code rollback does not depend on a mutable checkout:
 
 1. Record the current source revision and runtime versions.
 2. Stop admission and stop the daemon cleanly (`openai4s stop`, then confirm with `openai4s status`).
-3. Take a stopped, whole-data-directory backup as described in [Data management](data-management.md), including any `openai4s.db-wal` or `openai4s.db-journal` file.
+3. Take a stopped, whole-data-directory backup as described in [Data management](data-management.md), including any `openai4s.db-wal` or `openai4s.db-journal` file. If the data directory is a symbolic link, use `cp -aH`: `cp -a` copies only the link. For a container, stop it or scale the Deployment to zero, then back up the volume.
 4. Prepare a new release directory and its own virtual environment. A PyPI or source install that still runs on Python 3.10 needs a new environment built with Python 3.11 or newer.
 5. Run offline tests, release artifact checks when applicable, scientific-package and kernel-environment preparation, and sandbox self-tests.
 6. Switch the `current` symlink to the new release and start the daemon.
 7. Verify `/health`, Python and R startup as applicable, sandbox status, an existing session and artifact, a new tool-only turn, and a scientific Cell.
 
-The Store applies schema migrations when the new process opens the database. Treat the first open as a data-changing step even when no user session is running. The current schema version is 52. A migration refuses to run on a database that fails `PRAGMA integrity_check`, copies the database before it starts, and rolls back on failure, leaving the database at its old version. From 1.0.3, a successful upgrade keeps that copy as `openai4s.db.pre-upgrade.bak` beside the database, replacing any earlier one; an upgrade from schema 32 or older keeps none. The copy is the database alone, not the rest of the data directory, so it does not replace the whole-directory backup. The product repository's [upgrading notes](https://github.com/PKU-YuanGroup/OpenAI4S/blob/main/docs/upgrading.md) list what each release migrates.
+The Store applies schema migrations when the new process opens the database. Treat the first open as a data-changing step even when no user session is running. The current schema version is 54; 1.0.3 and 1.0.4 use 52. A migration refuses to run on a database that fails `PRAGMA integrity_check`, copies the database before it starts (from schema 52, to `openai4s.db.v52.bak`), and rolls back on failure, leaving the database at its old version. From 1.0.3, a successful upgrade keeps that copy as `openai4s.db.pre-upgrade.bak` beside the database, replacing any earlier one; an upgrade from schema 32 or older keeps none. The copy is the database alone, not the rest of the data directory, so it does not replace the whole-directory backup. The product repository's [upgrading notes](https://github.com/PKU-YuanGroup/OpenAI4S/blob/main/docs/upgrading.md) list what each release migrates.
+
+An upgrade keeps a session's messages, files, and Cells, but not its variables: OpenAI4S brings variables back only in the version in which their Cells ran. Run the Cells again to have them back.
+
+1.0.5 fixes two security problems. Both advisories are on the product's [security page](https://github.com/PKU-YuanGroup/OpenAI4S/security/advisories). An upgrade to it also needs attention in these places:
+
+- **Team servers.** Upgrade a server that several people share: up to 1.0.4 a signed-in member could write files into sessions and projects that are not theirs, and elsewhere in the server's data directory. The upgrade does not undo what was written before it. The advisory about it tells an admin what to look for.
+- **Compute providers from somebody else.** Up to 1.0.4 the daemon trusted what the helper of a sandbox provider (`byoc:*`) left in the folder that the two share. A provider from somebody else, or a package that it uses, could leave a link there, and the daemon then read or wrote the file that the link led to. Upgrade if you have installed such a provider. The providers that come with OpenAI4S leave no links there.
+- **Permission rules.** Up to 1.0.4, opening another branch of a session replaced the session's own permission rules with the ones saved in that branch's last checkpoint. The upgrade does not correct them. Open each session in which you have switched branches and go through “This conversation” in Settings → Permissions.
+- **Scripts.** `host.collect([])` returns an empty result at once. A job of a sandbox provider (`byoc:*`) starts in its own directory, `/work/<job_id>`, so it has to use relative paths; one that runs out of time is recorded as `timed_out`, not `failed`. Deleting a session, a branch, or a project while one of its remote jobs may still be running answers `409 remote_jobs_running`, unless the request carries `?leave_remote_jobs=1`.
 
 `openai4s update --check` reports whether a newer release exists, and `--apply` installs it on a git checkout or a pip-installed wheel; it never restarts the daemon. Supervised release-directory deployments should keep using the procedure above.
 
@@ -251,10 +261,11 @@ The Store applies schema migrations when the new process opens the database. Tre
 
 If validation fails:
 
-1. Stop the new daemon.
-2. Preserve its data directory separately for diagnosis.
-3. Restore the complete pre-upgrade data snapshot; do not combine an older SQLite file with newer artifact/CAS/workspace trees.
-4. Switch `current` back to the matching previous code release before anything opens the restored copy.
-5. Start on loopback and repeat the restore validation checklist.
+1. While the new daemon still runs, refresh the open jobs of sandbox providers (`byoc:*`) and cancel those that are still running. The snapshot knows nothing of a job submitted after it was taken, while its sandbox goes on billing.
+2. Stop the new daemon.
+3. Preserve its data directory separately for diagnosis; it is the only copy of anything created after the upgrade. If the data directory is a symbolic link, leave the link in place and rename the directory it points to.
+4. Restore the complete pre-upgrade data snapshot at the same real path, to which saved credentials and remote jobs are tied. Do not combine an older SQLite file with newer artifact/CAS/workspace trees.
+5. Switch `current` back to the matching previous code release before anything opens the restored copy.
+6. Start on loopback and repeat the restore validation checklist.
 
-There is no general down-migration contract. A release from 0.3.0 on refuses a database with a newer schema with `future_schema` before it writes anything, so switching only the code while retaining a database already migrated by a newer release fails closed and is not a rollback plan.
+There is no general down-migration contract. A release from 0.3.0 on refuses a database with a newer schema with `future_schema` before it writes anything; 1.0.4, for example, refuses a database that 1.0.5 has migrated. Switching only the code while retaining a database already migrated by a newer release therefore fails closed and is not a rollback plan.

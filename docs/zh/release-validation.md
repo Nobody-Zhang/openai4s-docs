@@ -4,14 +4,14 @@ description: 源码、归档、wheel、桌面安装包与发布流程的验证�
 outline: deep
 status: current
 audience: [contributors, operators]
-verified_commit: d12ab264e
-last_verified: 2026-12-07
+verified_commit: b8ae8e966
+last_verified: 2026-12-29
 owner: OpenAI4S maintainers
 ---
 
 # 发布验证
 
-> 已于 2026-12-07 对仓库 revision `d12ab264e` 完成核验。
+> 已于 2026-12-29 对仓库 revision `b8ae8e966` 完成核验。
 
 OpenAI4S 把可安装 artifact 视为独立于源码 checkout 的契约。源码树测试通过仍不够：wheel 必须包含 Web 工作台、R worker、compute template、内置 Skills 和 conda 环境规范，并且在未安装可选科学包时仍能导入。
 
@@ -39,7 +39,7 @@ python -m venv /tmp/openai4s-release-venv
 
 Build backend 由 `pyproject.toml` 声明，在全新机器上可能需要由 `uv` bootstrap。Artifact verification、wheel 安装及 import/CLI smoke 均不使用 package index 或应用凭据。
 
-数据库 schema 高于本程序所支持的版本时，程序会在应用初始化写入任何内容之前拒绝打开。CLI 先做一次只读的 SQLite 预检，前台与后台启动都会报告 `future_schema`，并给出实际版本与支持版本（1.0.3 支持 schema 52）。这一保护从 0.3.0 起才存在：它无法保护降级到更早的版本，也从不降级数据库或改写其版本号。升级成功后会保留一份旧数据库副本 `openai4s.db.pre-upgrade.bak`，下一次升级成功时替换它。该副本不是经过校验的快照，也不包含工作区文件、外部凭据或远程任务状态，因此升级前应备份整个数据目录（见[数据、备份与恢复](operations/data-management.md)）。
+数据库 schema 高于本程序所支持的版本时，程序会在应用初始化写入任何内容之前拒绝打开。CLI 先做一次只读的 SQLite 预检，前台与后台启动都会报告 `future_schema`，并给出实际版本与支持版本（1.0.5 支持 schema 54）。这一保护从 0.3.0 起才存在：它无法保护降级到更早的版本，也从不降级数据库或改写其版本号。升级成功后会保留一份旧数据库副本 `openai4s.db.pre-upgrade.bak`，下一次升级成功时替换它。该副本不是经过校验的快照，也不包含工作区文件、外部凭据或远程任务状态，因此升级前应备份整个数据目录（见[数据、备份与恢复](operations/data-management.md)）。
 
 ## 桌面安装包与容器镜像
 
@@ -79,7 +79,7 @@ Linux 安装包可以交叉构建，因为其中没有需要编译的内容；�
 
 发布流程随后针对即将发布的那个 tarball 运行 [`scripts/installed_runtime_smoke.py`](https://github.com/PKU-YuanGroup/OpenAI4S/blob/main/scripts/installed_runtime_smoke.py)。该 smoke 把 tarball 解包到名称含空格的目录中，在隔离的数据目录和随机 loopback 端口上启动安装包自带的 daemon，并从环境中移除模型密钥和 `OPENAI4S_LLM_*` 设置。检查项为 `serve`、`auth`（带访问令牌返回 2xx，不带则返回 401）、`kernel_origin`、`state_shared`、`artifact_capture`、`figure`、`exact_version`、`restart_readback`、`browser_open` 和 `clean_exit`。发布构建 receipt 必须把每一项都记录为 `passed`；跳过、`not_run` 或超时都会被拒绝。安装后的 wheel 运行同一场景，其中 `figure` 标记为不适用，因为 wheel 不带科学计算 extras。一个 nightly CI job 运行安装包 smoke，使打包回归在发布日之前暴露。
 
-全新安装场景之后是升级场景。上一个稳定版 Linux 安装包按名称、版本和 SHA-256 固定，它写入一个项目、一个会话、若干 Cell 和一个 CSV 的两个版本；候选版本接管同一数据目录并完成迁移，必须逐字节读回每条记录，重启后也要读回。最后恢复迁移前拍下的副本，并要求上一个安装包能读取它。1.0.1 之后版本的 Linux 安装包 receipt 必须带有这一升级读回结果，且十四项检查全部通过。它只覆盖 Linux x86_64 安装包；wheel、容器镜像、Windows 安装包和 macOS 镜像各有各的证据。
+全新安装场景之后是升级场景。它从一个固定的较早发行版（基线）开始，其 Linux 安装包在 `release.yml` 中按名称、版本和 SHA-256 固定；当前固定的是 1.0.2，它写入 schema 45。基线安装包写入一个项目、一个会话、若干 Cell 和一个 CSV 的两个版本；候选版本接管同一数据目录并完成迁移，必须逐字节读回每条记录，重启后也要读回。最后恢复迁移前拍下的副本，并要求基线安装包能读取它。1.0.1 之后版本的 Linux 安装包 receipt 必须带有这一升级读回结果，且十四项检查全部通过。基线不一定是候选版本的前一个发行版，工作流中也没有任何步骤读回前一个发行版写入的数据。该场景只覆盖 Linux x86_64 安装包；wheel、容器镜像、Windows 安装包和 macOS 镜像各有各的证据。
 
 ### Windows 安装包
 
@@ -107,7 +107,7 @@ python3 scripts/verify_windows_zip.py dist/OpenAI4S-*-windows-x86_64.zip
 - 通过 `pip --no-index --no-deps` 安装、代表性架构 import、installed-resource 检查和隔离的 `python -m openai4s --help`，先在 CI 默认解释器上运行，再在最低支持版本 CPython 3.11 上运行一次；
 - 真实的 Linux bubblewrap Python 与 R kernel 在 team 读隔离下运行，使用私有 PID namespace，验证中断送达以及中断后在同一 kernel generation 中继续执行。
 
-Linux 中断 job 有意允许 worker 使用原始网络，因此它只证明私有 PID 下的中断与持久化契约。完整的 Linux 文件系统与出网边界作为独立的 CI job 运行。常规 CI browser smoke 和 nightly macOS Seatbelt smoke 也保持独立，因为它们验证的是 runtime、浏览器与操作系统边界，而非 archive 完整性。
+Linux 中断 job 有意允许 worker 使用原始网络，因此它只证明私有 PID 下的中断与持久化契约。完整的 Linux 文件系统与出网边界作为独立的 CI job 运行；该 job 还会在真实的 bubblewrap 边界内，通过远程计算 helper 运行沙箱 provider 的作业。常规 CI browser smoke 和 nightly macOS Seatbelt smoke 也保持独立，因为它们验证的是 runtime、浏览器与操作系统边界，而非 archive 完整性。
 
 ## 受信发布
 

@@ -4,8 +4,8 @@ description: Ownership and change-routing map for contributors working on OpenAI
 status: current
 audience:
   - contributors
-verified_commit: d12ab264e
-last_verified: 2026-12-07
+verified_commit: b8ae8e966
+last_verified: 2026-12-29
 owner: OpenAI4S maintainers
 ---
 
@@ -66,7 +66,7 @@ flowchart LR
 | Execution ownership | FIFO admission, exact owner/lease cancellation, watchdog | `execution/`, `server/execution_coordinator.py` | coordinator and watchdog suites |
 | Persistence | One SQLite owner, forward-only schema migrations, repository composition | `store.py`, `storage/`, `storage/migrations.py` | Store and repository suites |
 | Web workbench | REST/WS composition, session services, artifact capture | `server/`, `server/webui/` | Gateway, session service, static contract, and browser smoke tests |
-| Workbench UI | Default Preact/TypeScript client, built into `server/webui/dist/` | `frontend/src/` | Vitest, type check, build, and browser tests |
+| Workbench UI | Default Preact/TypeScript client, built into `server/webui/dist/` | `frontend/src/` | Vitest with the property tests in `frontend/src/properties/`, type check, build, and browser tests |
 | Security boundary | OS sandbox adapters, egress policy and proxy, secret broker, code/injection/biosecurity screeners | `security/`, `egress.py` | `tests/test_security.py`, sandbox, egress, and secret-broker suites |
 | Platform integration | Remote compute and sandboxed worker runtime | `compute/`, `openai4s_compute_provider/`, platform Skills | compute, capability probe, security, and opt-in external tests |
 | Skills | Bundled recipes, user/project overlays, sidecar bootstrap | `skills/`, `skills_loader/` | skill discovery, product surface, version, and sidecar tests |
@@ -77,6 +77,7 @@ flowchart LR
 | Operations | Update checks and installs, telemetry, diagnostics, doctor, workflow benchmark | `update/`, `telemetry/`, `diagnostics.py`, `doctor.py`, `benchmark/` with `workflows/` | `test_update_*`, `test_telemetry_*`, `test_diagnostics*`, `test_doctor.py`, `test_benchmark_*` |
 | Experimental judgment | Default-off semantic judgment layer | `judgment/`, `host/judgment.py` | `test_judgment_*` suites |
 | Container deployment | Image, Compose, Kubernetes manifests | `Dockerfile`, `compose.yaml`, `deploy/` | `tests/test_container_deployment.py`, `scripts/container_smoke.sh` |
+| Standard-library reference | Hand-written part of the generated reference for the `host` library, native tools, CLI, and environment variables | `docs/std/`, `scripts/build_std_book.py` | `tests/test_std_book.py` |
 
 ## Compatibility boundaries
 

@@ -4,14 +4,14 @@ description: Source, archive, wheel, desktop-package, and publication validation
 outline: deep
 status: current
 audience: [contributors, operators]
-verified_commit: d12ab264e
-last_verified: 2026-12-07
+verified_commit: b8ae8e966
+last_verified: 2026-12-29
 owner: OpenAI4S maintainers
 ---
 
 # Release validation
 
-> Verified against repository revision `d12ab264e` on 2026-12-07.
+> Verified against repository revision `b8ae8e966` on 2026-12-29.
 
 OpenAI4S treats the installable artifacts as a separate contract from the
 source checkout. A passing source-tree test run is not sufficient: the wheel
@@ -55,7 +55,7 @@ credentials.
 A database whose schema is newer than the program supports is refused before
 application initialization writes anything. The CLI performs a read-only SQLite
 preflight, and foreground and detached startup report `future_schema` with the
-actual and supported versions (1.0.3 supports schema 52). The guard exists from
+actual and supported versions (1.0.5 supports schema 54). The guard exists from
 0.3.0 on: it does not protect a downgrade to a release that predates it, and it
 never downgrades a database or rewrites its version. A successful upgrade keeps
 one copy of the previous database, `openai4s.db.pre-upgrade.bak`, which the next
@@ -134,15 +134,18 @@ refusal. The installed wheel runs the same scenario, with `figure` marked not
 applicable because the wheel has no science extras. A nightly CI job runs the
 bundle smoke so a packaging regression shows up before release day.
 
-An upgrade scenario follows the fresh install. The previous stable Linux bundle,
-pinned by name, version, and SHA-256, writes a project, a session, Cells, and
-two versions of a CSV; the candidate takes over the same data directory,
-migrates it, and must read every record back byte for byte, including after a
-restart. Finally a copy taken before the migration is restored and the previous
-bundle must read it. Receipts for Linux bundles after 1.0.1 must carry this
-upgrade readback with all fourteen checks passed. It covers the Linux x86_64
-bundle only; the wheel, container image, Windows package, and macOS image keep
-their own evidence.
+An upgrade scenario follows the fresh install. It starts from a fixed earlier
+release, the baseline, whose Linux bundle `release.yml` pins by name, version,
+and SHA-256; the current pin is 1.0.2, which writes schema 45. The baseline
+bundle writes a project, a session, Cells, and two versions of a CSV; the
+candidate takes over the same data directory, migrates it, and must read every
+record back byte for byte, including after a restart. Finally a copy taken
+before the migration is restored and the baseline bundle must read it. Receipts
+for Linux bundles after 1.0.1 must carry this upgrade readback with all fourteen
+checks passed. The baseline need not be the release just before the candidate,
+and nothing in the workflow reads back data written by that previous release.
+The scenario covers the Linux x86_64 bundle only; the wheel, container image,
+Windows package, and macOS image keep their own evidence.
 
 ### Windows package
 
@@ -191,10 +194,11 @@ The release jobs in `.github/workflows/ci.yml` run on pull requests, pushes to
 
 The Linux interrupt job deliberately allows raw worker networking, so it attests
 only the private-PID interrupt and persistence contract. The complete Linux
-filesystem-and-egress boundary runs as its own CI job. The normal CI browser
-smoke and the nightly macOS Seatbelt smoke also remain separate, because they
-exercise runtime, browser, and operating-system boundaries rather than archive
-integrity.
+filesystem-and-egress boundary runs as its own CI job, which also runs
+sandbox-provider jobs through the remote-compute helper inside a real bubblewrap
+boundary. The normal CI browser smoke and the nightly macOS Seatbelt smoke also
+remain separate, because they exercise runtime, browser, and operating-system
+boundaries rather than archive integrity.
 
 ## Trusted publication
 

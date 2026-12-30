@@ -5,8 +5,8 @@ status: current
 audience:
   - contributors
   - operators
-verified_commit: d12ab264e
-last_verified: 2026-12-07
+verified_commit: b8ae8e966
+last_verified: 2026-12-29
 owner: OpenAI4S maintainers
 ---
 
@@ -22,9 +22,11 @@ uv run python scripts/check_changes.py             # 运行这些门槛
 uv run pytest tests/test_kernel.py -k name         # 迭代时缩小范围
 ```
 
-`scripts/check_changes.py` 根据变更触及的文件选择离线 CI 门槛，并且即使某个门槛失败也会继续运行其余选中的门槛。Pre-commit（格式、lint、strict mypy，以及每个目录必须具备的双语 README）和并行 pytest 套件总会运行。改动 server 时加入 route response-contract 与 response-schema 捕获；改动 agent、Host、orchestration 和 RL 时加入离线 `pr` harness tier；改动 `frontend/` 时加入前端测试和构建；改动打包输入时加入 wheel 构建与 artifact verification。在四个 worker 上，完整套件的运行时间超过十分钟。
+`scripts/check_changes.py` 根据变更触及的文件选择离线 CI 门槛，并且即使某个门槛失败也会继续运行其余选中的门槛。Pre-commit（格式、lint、strict mypy，以及每个目录必须具备的双语 README）、源码凭据扫描和并行 pytest 套件总会运行。改动 server 时加入 route response-contract 与 response-schema 捕获；改动 harness、agent、Host、orchestration、judgment 和 RL 时加入离线 `pr` harness tier；改动 `frontend/` 或 `openai4s/server/webui/share/` 中的分享页时加入前端测试和构建；改动打包输入（包括 `skills/`、`envs/` 和 `workflows/`）时加入 wheel 构建与 artifact verification。在四个 worker 上，完整套件的运行时间超过十分钟，因此启动这个脚本时请把时限设为 30 分钟或更长。
 
-CI 运行的内容多于这个脚本：在 Python 3.11、3.12、3.13 和 3.14 上运行离线套件，以及源码凭据扫描、真实浏览器 job、Linux 与 macOS 沙箱 smoke。用 stub 替换后端服务的测试要带 `@pytest.mark.stubbed_backend`，这样 response-shape 捕获就不会把 stub 的结构发布为该 route 的契约。本文档站点的改动在其自己的仓库中用 `npm run docs:check` 和 `npm run docs:build` 检查。
+CI 运行的内容多于这个脚本：在 Python 3.11、3.12、3.13 和 3.14 上运行离线套件，以及真实浏览器 job、Linux 沙箱 smoke 和每晚运行的 macOS 沙箱 smoke。用 stub 替换后端服务的测试要带 `@pytest.mark.stubbed_backend`，这样 response-shape 捕获就不会把 stub 的结构发布为该 route 的契约。本文档站点的改动在其自己的仓库中用 `npm run docs:check` 和 `npm run docs:build` 检查。
+
+属性测试随默认套件一起运行，用生成的输入检验一条规则。Python 部分（`tests/test_prop_*.py`）使用 Hypothesis，其 profile 让每次运行都取到相同的样例；`OPENAI4S_HYPOTHESIS_PROFILE=explore` 会扩大搜索范围。工作台部分（`frontend/src/properties/*.prop.test.ts`）使用 fast-check，seed 固定，运行 100 次；`OPENAI4S_FC_RUNS` 和 `OPENAI4S_FC_SEED` 可以扩大搜索范围。每个 `fc.assert` 都要 await：它返回 promise，没有 await 的测试在失败出现之前就已经通过。
 
 开发时运行聚焦测试，交付前再运行选中的门槛。
 
@@ -35,7 +37,8 @@ CI 运行的内容多于这个脚本：在 Python 3.11、3.12、3.13 和 3.14 �
 | 权限/安全 | permission、Host contract、egress、sandbox 与 security 测试集 |
 | Store/repository | 所属 repository 测试加 Store 兼容测试 |
 | Gateway/会话行为 | Gateway、session service、coordinator 和 Web static-contract 测试，以及 route response 捕获 |
-| Web 工作台 | `npm test --prefix frontend` 与 `npm run build --prefix frontend` |
+| Web 工作台 | `npm test --prefix frontend` 与 `npm run build --prefix frontend`；提交重新构建的 `openai4s/server/webui/dist/` |
+| 公开的 `host` 函数或原生工具 | Host contract 或工具测试，以及 `uv run python scripts/build_std_book.py --check` |
 | Artifacts/recovery | artifact manager/repository、checkpoint、recovery 与 branch 测试 |
 | Skills | discovery、versions、product surface 与对应 Skill 测试 |
 | 打包 | `tests/test_release_gates.py`、`tests/test_release_pipeline.py` 与 artifact verification |
@@ -45,7 +48,7 @@ CI 运行的内容多于这个脚本：在 Python 3.11、3.12、3.13 和 3.14 �
 
 测试只是 kernel、WebSocket、artifact 和浏览器行为的最低门槛。改动这些表面时：
 
-1. 用 `./start.sh` 或 `openai4s serve` 启动真实工作台，把 `OPENAI4S_DATA_DIR` 指向一个临时目录并设置 `OPENAI4S_SKIP_DOTENV=1`，不要使用你真实的数据目录；
+1. 用 `./start.sh` 或 `openai4s serve` 启动真实工作台，把 `OPENAI4S_DATA_DIR` 指向一个临时目录，并设置 `OPENAI4S_SKIP_DOTENV=1` 和 `OPENAI4S_SECRET_STORE=plaintext`，不要使用你真实的数据目录或系统 keychain；
 2. 尽可能运行无模型或 mock 场景；
 3. 执行一个 Python Cell，相关时再执行一个 R Cell；
 4. 检查 Notebook 事件、Artifact 捕获、取消和重连状态；

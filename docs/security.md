@@ -2,11 +2,11 @@
 title: Security architecture
 description: Trust boundaries, enforced controls, heuristic screeners, failure modes, and safe access assumptions for OpenAI4S.
 canonical: true
-last_verified: 2026-12-07
+last_verified: 2026-12-29
 verification: code-and-tests
 status: current
 audience: [operators, contributors, users]
-verified_commit: d12ab264e
+verified_commit: b8ae8e966
 owner: OpenAI4S maintainers
 ---
 
@@ -94,15 +94,19 @@ The pure-stdlib sandbox adapter wraps workers with:
 
 Before accepting a worker it performs a real probe for workspace write, private-temp write, outside-write denial, and raw-network denial when configured. An enforced sandbox broadly permits host reads needed by interpreters while applying targeted read denials for the OpenAI4S database, access token, worker-bootstrap secret, share and cluster credential directories (for both the configured data directory and the default `~/.openai4s`), the checkout `.env`, `~/.ssh`, `.netrc`, and `.pgpass`. Writes are confined to the session workspace and private temp. Linux uses a read-only root bind, selected read masks, and a private network namespace; the single-user policy deliberately retains the host PID namespace, while team-mode and WSL policies add a private one. Seatbelt applies explicit write/network policy and targeted read denials, and on macOS also denies reading other processes' arguments and environment.
 
+On Linux, each of those data directories that exists when the Cell starts appears to it as an empty layer, with only the entries that hold no credential bound back, so a credential written there later cannot be read either. An entry that first appears at the top of a data directory after the Cell started shows only once its kernel restarts. On macOS the denials also cover the directories in which a daemon exchanges files with the helper of a compute provider. They go by the name, so a Cell cannot make such a directory either, and no `byoc:*` provider runs from inside a Cell there; `host.compute` is not affected, because the daemon starts that helper itself. A local kernel, dynamic tool, or package preinstall whose workspace is a data directory's `cluster-workspaces` or `shares` folder, or lies below one, is refused with `SandboxConfigurationError`.
+
 `OPENAI4S_KERNEL_SANDBOX` accepts:
 
 - `auto` — enforce after a successful test, otherwise warn and report unavailable while continuing unsandboxed;
 - `enforce` — fail closed before worker startup;
 - `off` — explicitly disable and report the boundary.
 
+Any other value in this variable, or a value that is not recognized in `OPENAI4S_KERNEL_ALLOW_RAW_NETWORK`, keeps the kernel from starting.
+
 A team-mode local Cell is stricter: its session read policy is an authorization boundary, so `auto` may not degrade, `off` is refused, and a missing backend or failed self-test prevents the Cell from starting. That policy additionally hides the whole data directory, other members' areas, and stale sibling kernel temp directories, and re-exposes only the current workspace, private temp, and exact read-only session inputs.
 
-`OPENAI4S_KERNEL_ALLOW_RAW_NETWORK=1` is a host-global compatibility override. It should not be enabled routinely. Sandbox status belongs to an exact worker generation and remains `not_started` until a Python/R worker actually runs the test.
+`OPENAI4S_KERNEL_ALLOW_RAW_NETWORK=1` is a host-global compatibility override. It should not be enabled routinely. Sandbox status belongs to an exact worker generation and remains `not_started` until a Python/R worker actually runs the test. The Security panel shows what a running kernel measured. Diagnostics shows which network a new local kernel is expected to have, and says so when no Cell can run with the current settings.
 
 This is a process containment layer, not a VM, seccomp policy, or tenant boundary. Host-side services and local compute jobs are outside it.
 
@@ -118,9 +122,11 @@ The permission broker resolves risk-bearing actions against SQLite-backed rules:
 - `deny` returns a recoverable error;
 - `ask` persists a decision request and waits for a human or timeout.
 
-An absent browser subscriber never silently approves. Headless execution defaults to deny unless `OPENAI4S_UNATTENDED_APPROVAL=allow` is explicitly set. Conversation/project/global rules persist; broad wildcard rules widen future authority. The approval card defaults to `once`.
+An absent browser subscriber never silently approves. Headless execution defaults to deny unless `OPENAI4S_UNATTENDED_APPROVAL=allow` is explicitly set. Conversation/project/global rules persist; broad wildcard rules widen future authority. Switching branches leaves a conversation's rules as they are; a revert to a checkpoint, or its undo, brings back the rules of that time. The approval card defaults to `once`.
 
-Package installs always ask. An `env_setup` or `host.env.create` card, or a `bash` pattern that installs packages, offers only `once`; no allow rule for them can be saved, and an existing one is ignored. Installs accept only index package names with optional extras and version clauses (no paths, URLs, or direct references), pin the packages already present, and run in the session kernel's interpreter outside the OS kernel sandbox with a scrubbed environment.
+A wildcard allow for `bash`, other than the allow-everything `*`, answers only a command that the shell runs as one simple command. The check reads the command's text, not what a script or code does as it runs, so an allow for a command that runs code, such as `python3 *`, allows whatever that code does.
+
+Package installs always ask. An `env_setup` or `host.env.create` card, or a `bash` pattern that installs packages, offers only `once`; no allow rule for them can be saved, and an existing one is ignored. An install is recognized however its words are quoted, and a saved `pip *` does not answer one. An install through `env_setup` or `host.env.create` accepts only index package names with optional extras and version clauses (no paths, URLs, or direct references), pins the packages already present, and runs in the session kernel's interpreter outside the OS kernel sandbox with a scrubbed environment.
 
 A durable request is not an execution replay. A live decision can resume the exact blocked call. After daemon restart, approving a surviving request records that the old operation did not execute and requires an explicit fresh continuation/replan. A restart-only `once` grant is exact, expires after 15 minutes, and is consumed only by a matching new action. Stored approval payloads are never replayed as arguments.
 
@@ -171,7 +177,7 @@ Credentials saved through the UI (model profiles, search keys, connector environ
 
 `host.credentials.set(name, value)` stores plaintext only in an in-memory vault. Credential get/list calls are not written to the Host-call log; set arguments are redacted; replay recording skips set. Other user content can still contain secrets, so protect the database, logs, workspaces, Artifacts, compaction history, exported Notebooks, and portable Session packages according to their contents.
 
-The default Notebook is a read-only execution trace. Manual cells are a Settings → General switch, off by default and stored in settings; `OPENAI4S_NOTEBOOK_REPL=1` forces them on. In team mode only an administrator changes the switch. While it is off, the mutating `kernel/*` routes return 403. Agent and user execution still share exact FIFO ownership and cancellation, but enabling manual cells expands who can submit code.
+The default Notebook is a read-only execution trace. Manual cells are a Settings → General switch, off by default and stored in settings; `OPENAI4S_NOTEBOOK_REPL=1` forces them on. In team mode only an administrator changes the switch. While it is off, the `kernel/*` routes `execute`, `restart`, `stop`, `start`, and `interrupt` return 403; `kernel/install` and `kernel/env` stay available. Agent and user execution still share exact FIFO ownership and cancellation, but enabling manual cells expands who can submit code.
 
 ## Remote-compute boundaries
 
@@ -186,19 +192,21 @@ The credential itself is not placed in the helper environment. The in-helper scr
 
 `OPENAI4S_COMPUTE_CONFINEMENT` (default `auto`) runs the helper inside Seatbelt or bubblewrap: the user's home is out of reach, writes are confined to the job's stage directory, and on macOS keychain services are denied. The network is deliberately not isolated, because calling a provider's API is the helper's job. `enforce` refuses every `byoc:*` operation where no boundary can be established; `auto` degrades visibly in those cases; `off` skips the wrapping.
 
+Docker can mount the home directory for whoever talks to it. On Linux its default socket is therefore hidden from the helper, and on macOS only the helper of the built-in NVIDIA provider can connect to it. A provider of your own that needs Docker works with a daemon that listens on TCP, or without the boundary (`off`). Neither the daemon nor the next helper follows a link that a provider leaves in the directory it shares with the daemon, or in place of that directory.
+
 The remote capability registry stores SSH aliases and service metadata, not private keys. `host.fold` and `host.score_mutations` return errors when a service is absent or produces no parseable result; they do not synthesize scientific output. A capability registration probe currently proves a path/executable check, not scientific correctness or ongoing service health.
 
 ## Team mode and session sharing
 
 ### Team mode
 
-Team mode (`OPENAI4S_TEAM_MODE=1`, off by default) adds accounts with roles, per-session ownership with project or private visibility, and a `/login` page whose session cookie replaces the machine token for browsers. Frame- and Artifact-addressed routes answer 404 to a caller who may not see the session, and owner-level lifecycle mutations are a separate check from read access. A member's personal LLM key is sent only to that provider's registered HTTPS, non-local endpoint; otherwise the configuration's own credential is used. Team kernels run under the stricter sandbox policy described above and get no egress proxy.
+Team mode (`OPENAI4S_TEAM_MODE=1`, off by default) adds accounts with roles, per-session ownership with project or private visibility, and a `/login` page whose session cookie replaces the machine token for browsers. Frame- and Artifact-addressed routes answer 404 to a caller who may not see the session, and owner-level lifecycle mutations are a separate check from read access. Uploads, DataPro results that the server keeps, and annotations are checked by what the request body names. A member can put a file only into a session they control, a project in which they could start a session, or the shared `default` project, and an annotation only on a file of a session they may see. Anything else is refused: 404 for what they may not see, 403 `owner_only` for a session they may only read. `default` is open to every member until an administrator lists members on it or a guest redeems an invite for it; then it takes files only from those listed and from whoever owns a session in it. A member's personal LLM key is sent only to that provider's registered HTTPS, non-local endpoint; otherwise the configuration's own credential is used. Team kernels run under the stricter sandbox policy described above and get no egress proxy.
 
 Team mode does not make the daemon safe to expose. Keep the bind on loopback and reach it through an SSH tunnel or a TLS reverse proxy that rewrites `Host` to the loopback upstream, with the external origin listed in `OPENAI4S_TRUSTED_PROXY_ORIGINS`. Use separate OS accounts, containers, or VMs when members are mutually hostile: ordinary files the daemon account can read outside the managed roots stay readable to a Cell.
 
 ### Session sharing
 
-Session sharing (`openai4s share`, off by default) publishes a read-only snapshot through a relay the operator runs; the daemon dials out over WSS and never binds a public port. A visitor reaches only bytes captured at share time by the Session-package export pipeline, whose secret scan fails the publish closed. The snapshot carries the current branch and no checkpoints, saved memories, permission or capability state, API keys, or live kernel, and the share surface does not proxy any Gateway route. The link is a bearer credential, the relay sees plaintext, and the publisher token grants no local-daemon access. Imported shares stay quarantined and view-only until an explicit fresh restart.
+Session sharing (`openai4s share`, off by default) publishes a read-only snapshot through a relay the operator runs; the daemon dials out over WSS and never binds a public port. A visitor reaches only bytes captured at share time by the Session-package export pipeline, whose secret scan fails the publish closed. The snapshot carries the current branch and no checkpoints, saved memories, permission or capability state, API keys, or live kernel, and the share surface does not proxy any Gateway route. The link is a bearer credential, the relay sees plaintext, and the publisher token grants no local-daemon access. A share with an expiry stops being served the moment it expires. Imported shares stay quarantined and view-only until an explicit fresh restart.
 
 ## Known security limits
 
