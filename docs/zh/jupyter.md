@@ -4,14 +4,14 @@ description: 独立 Jupyter bridge 的行为及其不会跨越的边界。
 outline: deep
 status: current
 audience: [contributors, operators, users]
-verified_commit: a92e736
-last_verified: 2026-07-14
+verified_commit: b8ae8e966
+last_verified: 2026-12-29
 owner: OpenAI4S maintainers
 ---
 
 # 可选 Jupyter 兼容层
 
-> 已于 2026-07-14 对仓库 revision `a92e736` 完成核验。
+> 已于 2026-12-29 对仓库 revision `b8ae8e966` 完成核验。
 
 OpenAI4S 可以通过一个**可选的独立 adapter**，把既有 Python/R 科学 worker 暴露给普通 Jupyter client。该 adapter 不属于 daemon，也不会被 stdlib core 导入。
 

@@ -4,14 +4,14 @@ description: 新增控制平面、内核、存储与 Web 行为时应将代码�
 outline: deep
 status: current
 audience: [contributors]
-verified_commit: a92e736
-last_verified: 2026-07-14
+verified_commit: b8ae8e966
+last_verified: 2026-12-29
 owner: OpenAI4S maintainers
 ---
 
 # 后端扩展指南
 
-> 已于 2026-07-14 对照仓库修订版 `a92e736` 验证。
+> 已于 2026-12-29 对照仓库修订版 `b8ae8e966` 验证。
 
 OpenAI4S 有两个行动平面；新增行为应归属何处，取决于一条规则：
 
@@ -43,6 +43,34 @@ provider wire -> AgentEngine -> action router -> append-only Action Ledger
 以及 UI 活动事件。
 业务行为应放在工具类或服务类中。`Store` 保持为兼容的公共 facade，并负责连接和迁移；SQL 行为应放在
 共享该连接与锁的领域 repository 中。
+
+## 添加 LLM 供应商或模型
+
+先判断变更属于供应商身份、模型预设，还是 wire 传输。大多数 OpenAI 兼容或自托管的新增项不需要
+任何传输代码：
+
+```python
+from openai4s.llm import register_model_preset, register_provider
+
+register_provider(
+    "lab_openai",
+    wire="openai",
+    base_url="http://127.0.0.1:11434/v1",
+    model="science-model",
+    tool_calling=False,
+)
+register_model_preset("lab_openai", "science-model", "Local science model")
+```
+
+`register_provider` 只接受已发布的四种 wire（`openai`、`responses`、`anthropic`、`gemini`），
+在供应商可见之前会校验标识符、不含内嵌凭据的绝对 http(s) URL、非空默认模型以及能力元数据，并拒绝
+替换内置供应商。注册只在当前进程内有效；由部署或插件负责在启动时重新注册。模型配置只由用户保存：
+预设目录不会写入任何已保存配置，`server/model_profiles.py` 只负责删除 0.1.0 之前版本写入的预设行。
+不要在 `gateway.py` 中添加针对供应商或模型的条件分支。
+
+只有无法用这四种 wire 表达的上游协议，才需要在 `llm/providers/` 下新增模块。此时应添加一个归一化
+适配器，同时扩展分发表和受支持 wire 集合，并添加请求/响应/工具调用 fixture。供应商原生的响应结构
+不得泄漏到 `AgentEngine` 或持久化的公开 projection 中。
 
 ## 添加原生控制工具
 
@@ -94,8 +122,9 @@ class CreateExperimentTool(Tool):
 
 应为类行为与策略元数据添加直接测试；如果 wire 契约发生变化，还要为 provider-neutral 的调用/结果组
 添加 Engine 测试。如果工具会修改工作区文件，请声明 `writes_files = True`。Web 控制适配器随后会为
-每个原生调用分别创建快照，并把每个发生变化的文件/版本注册为 Artifact。不要在 dispatcher 中加入
-Artifact 捕获：内核侧的 `host.write_file()` 已由 Cell 事务捕获，否则会被重复注册。
+每个原生调用分别创建快照，并把每个发生变化的文件/版本注册为 Artifact。远程计算的 job 工具
+（`compute_result`、`compute_cancel` 与 `compute_close`）则按名称注册 job 带回的文件。不要在
+dispatcher 中加入 Artifact 捕获：内核侧的 `host.write_file()` 已由 Cell 事务捕获，否则会被重复注册。
 
 `finalize_response` 有意不放入 `TOOL_TYPES`。它的 schema、校验与完成记录位于
 `openai4s/agent/finalize.py`；不要再注册同名工具，也不要让插件代码绕过 Engine 路由。
@@ -134,6 +163,12 @@ def _m_create_experiment(self, spec: dict) -> dict:
 
 仅在既定的 soft-fail 契约中返回 `{"error": message}`。未捕获的异常会在内核协议边界被转换。
 不要在服务内部重复权限、审计、重放或注入策略；所有调用本来就会经过 dispatcher 封装层。
+
+[标准库参考手册](https://openai4s.org/std/zh/)由代码包生成；其中由人编写的部分与代码不一致时，
+`tests/test_std_book.py` 会失败。新的 `host` 函数需要 docstring、`docs/std/book.json` 中的分组、
+`docs/std/zh.md` 中的中文小节，以及 `docs/std/examples.md` 中的示例；新的原生工具需要中文小节。
+英文说明改变时，对应的中文小节也必须更新。`uv run python scripts/build_std_book.py --check`
+会列出缺少的内容。
 
 ## 添加持久化数据
 
@@ -190,6 +225,27 @@ Provider wire 元数据和原始参数保留在持久化审计/重放记录中�
 向更早的记录移动，`after_ordinal` 向更新的记录移动。游标必须是非负数并且互斥，projection 会返回
 明确的截断/游标元数据。消费者不得把单个字段的截断误当作历史分页。
 
+## 启用交互式远程会话
+
+`AllocationBackend` 无需额外能力即可运行 `BATCH` 工作负载。交互式远程 `SESSION` 工作负载则不同：
+守护进程会在排队的 allocation 启动之前签发一个 worker 引导凭据，随后通过已认证的 worker 连接发送
+会话 Cell 源码并服务 `host.*` 调用。如果同级 allocation 以同一个 Unix uid 运行，即使目录为 `0700`、
+文件为 `0600`，其中一个也能读取另一个尚未使用的凭据，抢先注册，成为受害者的 worker。
+
+只有当后端保证一个 allocation 中的代码无法读取或修改另一个 allocation 的工作区或尚未使用的引导
+凭据时，才能实现 `openai4s.orchestration.ports` 中可选的 `SessionIsolationProvider` Protocol。
+只有在验证了按 allocation 划分的 OS 身份、容器或挂载命名空间等部署前提之后，
+`isolates_session_credentials()` 才可以返回 `True`。共享 uid、随机路径、文件权限、令牌过期、
+一次性校验或网络隔离，单独都不满足该契约。如果该检查缺失、返回 false 或抛出异常，组合会以关闭方式
+失败。返回 true 是对后端接受的每个交互式 allocation 在后端整个生命周期内的承诺，而不是一次临时的
+配置观察。
+
+内置的 `LocalBackend` 和 Slurm 后端有意不实现该能力。它们仍可用于 `BATCH`，而交互式放置会在创建
+任何以会话为键的工作区、工作负载、租约、allocation 或凭据之前返回 `409 remote_isolation_required`。
+选择启用的扩展必须测试边界两侧：同级 allocation 无法读取工作区或凭据，也无法注册为 worker；而预期的
+allocation 仍能连接并执行 Cell 与 Host RPC 流量。还要测试：隔离提供方不可用或配置错误时，会在任何
+持久化写入或文件系统写入之前拒绝。
+
 ## 添加 Web 会话行为
 
 HTTP 和 WebSocket 代码只是适配器。有状态行为应放在 `openai4s/server/` 下的服务中，并通过职责
@@ -203,12 +259,15 @@ HTTP 和 WebSocket 代码只是适配器。有状态行为应放在 `openai4s/se
 科学执行必须进入 `WebExecutionCoordinator`：提交 owner（`agent`、`user_repl`、`lifecycle` 或
 `recovery`），等待 FIFO 准入，绑定确切的 `KernelLease`，并在发布前标记为 finalizing。
 取消和中断适配器必须要求确切的 execution ID 与 owner 组合；绝不能重新引入会话级的宽泛中断。
+尚未轮到就被取消的请求返回 `409 execution_cancelled`；如果在排队时被取消的是消息或 Cell，则返回 `200`，
+其结果中为 `status: "cancelled"`。等待期间会话已切换到另一个分支的请求返回
+`409 branch_changed`。
 
 Checkpoint/revert、recovery projection、Timeline、Notebook 导出和 renderer 选择应置于
 `SessionDomainService` 之后。它们的算法已经独立于 HTTP 实现，Gateway 路由只是通往该服务的轻量
 适配器。应扩展这些适配器，而不是在 `gateway.py` 中重复 CAS、journal、`.ipynb`、Timeline 或
-renderer 逻辑。Recovery 状态和全部五个 action descriptor 都是公开信息。只有 `restore`、`retry`
-和 `restart_fresh` 是变更状态的操作；它们必须继续通过一个确切且经过协调的 Gateway execution
+renderer 逻辑。Recovery 状态及其三个 action descriptor（`restore`、`retry` 和 `restart_fresh`）
+都是公开信息。三者都是变更状态的操作；它们必须继续通过一个确切且经过协调的 Gateway execution
 ticket 进入系统。
 
 ## 完成定义

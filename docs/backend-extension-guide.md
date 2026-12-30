@@ -4,14 +4,14 @@ description: Where new control-plane, kernel, storage, and Web behavior belongs.
 outline: deep
 status: current
 audience: [contributors]
-verified_commit: a92e736
-last_verified: 2026-07-14
+verified_commit: b8ae8e966
+last_verified: 2026-12-29
 owner: OpenAI4S maintainers
 ---
 
 # Backend extension guide
 
-> Verified against repository revision `a92e736` on 2026-07-14.
+> Verified against repository revision `b8ae8e966` on 2026-12-29.
 
 OpenAI4S has two action planes and one rule decides where new behaviour belongs:
 
@@ -48,6 +48,41 @@ events.
 Business behaviour belongs in a tool or service class. `Store` remains the
 compatible public facade and connection/migration owner; SQL behaviour belongs
 in domain repositories sharing that connection and lock.
+
+## Add an LLM provider or model
+
+First classify the change as a provider identity, model preset, or wire
+transport. Most OpenAI-compatible or self-hosted additions need no transport
+code:
+
+```python
+from openai4s.llm import register_model_preset, register_provider
+
+register_provider(
+    "lab_openai",
+    wire="openai",
+    base_url="http://127.0.0.1:11434/v1",
+    model="science-model",
+    tool_calling=False,
+)
+register_model_preset("lab_openai", "science-model", "Local science model")
+```
+
+`register_provider` accepts only the four shipped wires (`openai`, `responses`,
+`anthropic`, `gemini`) and validates the identifier, an absolute http(s) URL
+without embedded credentials, a non-empty default model, and capability
+metadata before making the provider visible. It refuses to replace a built-in
+provider. Registration is process-local; a deployment or plugin owns
+re-registration at startup. Model profiles are user-saved only: the preset
+catalog seeds no saved profile, and `server/model_profiles.py` removes the
+preset rows that releases before 0.1.0 seeded. Do not add provider or model
+conditionals to `gateway.py`.
+
+Only an upstream protocol that cannot be expressed as one of those four wires
+warrants a module under `llm/providers/`. In that case add one normalized
+adapter, extend the dispatch and supported-wire sets together, and add
+request/response/tool-call fixtures. Provider-native response shapes must not
+escape into `AgentEngine` or persisted public projections.
 
 ## Add a native control tool
 
@@ -107,7 +142,9 @@ Add direct tests for the class behaviour and policy metadata, plus an engine
 test for the provider-neutral call/result group when the wire contract changes.
 If the tool mutates workspace files, declare `writes_files = True`. The Web
 control adapter then snapshots each individual native call and registers every
-changed file/version as an Artifact. Do not add Artifact capture to the
+changed file/version as an Artifact. The remote-compute job tools
+(`compute_result`, `compute_cancel`, and `compute_close`) instead register by name
+the files that a job brought in. Do not add Artifact capture to the
 dispatcher itself: kernel-side `host.write_file()` is already captured by the
 Cell transaction and would otherwise be registered twice.
 
@@ -155,6 +192,14 @@ Return `{"error": message}` only for the established soft-fail contract.
 Uncaught exceptions are converted at the kernel protocol boundary. Do not
 duplicate permission, audit, replay, or injection policy inside the service;
 all calls already cross the dispatcher envelope.
+
+The [standard-library reference](https://openai4s.org/std/) is generated from the
+package, and `tests/test_std_book.py` fails when its hand-written part does not
+match. A new `host` function needs a docstring, a group in `docs/std/book.json`,
+a Chinese section in `docs/std/zh.md`, and an example in `docs/std/examples.md`;
+a new native tool needs the Chinese section. When an English description changes,
+its Chinese section has to be updated too.
+`uv run python scripts/build_std_book.py --check` names what is missing.
 
 ## Add persisted data
 
@@ -225,6 +270,38 @@ older, and `after_ordinal` moves newer. The cursors are non-negative and
 mutually exclusive, and the projection returns explicit truncation/cursor
 metadata. Consumers must not treat per-field truncation as history pagination.
 
+## Enable interactive remote sessions
+
+An `AllocationBackend` can run `BATCH` workloads without any additional
+capability. Interactive remote `SESSION` workloads are different: the daemon
+mints a worker bootstrap credential before the queued allocation starts, then
+sends session Cell source and services `host.*` calls over the authenticated
+worker connection. If sibling allocations run as the same Unix uid, one can
+read another's unused credential even when its directory is `0700` and the
+file is `0600`, register first, and become the victim's worker.
+
+Implement the optional `SessionIsolationProvider` Protocol from
+`openai4s.orchestration.ports` only when the backend guarantees that code in
+one allocation cannot read or modify another allocation's workspace or
+pre-use bootstrap credential. `isolates_session_credentials()` may return
+`True` only after the deployment prerequisites for a per-allocation OS
+identity, container, or mount namespace have been verified. A shared uid,
+random path, file modes, token expiry, single-use verification, or network
+isolation alone does not satisfy this contract. If the check is absent,
+returns false, or raises, composition fails closed. A true result is a
+backend-lifetime promise for every interactive allocation the backend
+accepts, not a transient configuration observation.
+
+The built-in `LocalBackend` and Slurm backend deliberately do not implement
+this capability. They remain valid for `BATCH`, while interactive placement
+returns `409 remote_isolation_required` before creating a session-keyed
+workspace, workload, lease, allocation, or credential. An extension that opts
+in must test both sides of the boundary: a sibling allocation cannot read the
+workspace or credential or register as the worker, while the intended
+allocation can still connect and execute Cell and Host-RPC traffic. Also test
+that an unavailable or misconfigured isolation provider refuses before every
+durable or filesystem write.
+
 ## Add Web session behaviour
 
 HTTP and WebSocket code is an adapter. Stateful behaviour belongs in a service
@@ -241,16 +318,19 @@ Scientific execution must enter `WebExecutionCoordinator`: submit an owner
 (`agent`, `user_repl`, `lifecycle`, or `recovery`), wait for FIFO admission,
 bind the exact `KernelLease`, and mark finalizing before publication. Cancel and
 interrupt adapters must require the exact execution ID and owner pair; never
-reintroduce a session-global broad interrupt.
+reintroduce a session-global broad interrupt. A request that is cancelled before
+its turn answers `409 execution_cancelled`; a message or a Cell cancelled there
+answers `200` with `status: "cancelled"` in its result. A request that waited
+while the session switched to another branch answers `409 branch_changed`.
 
 Checkpoint/revert, recovery projection, Timeline, Notebook export, and renderer
 selection belong behind `SessionDomainService`. Their algorithms are already
 implemented independently of HTTP, and the Gateway routes are thin adapters to
 that service. Extend those adapters instead of duplicating CAS, journal,
-`.ipynb`, Timeline, or renderer logic in `gateway.py`. Recovery status and all
-five action descriptors are public. Only `restore`, `retry`, and
-`restart_fresh` are mutating operations; they must continue to enter through
-an exact coordinated Gateway execution ticket.
+`.ipynb`, Timeline, or renderer logic in `gateway.py`. Recovery status and its
+three action descriptors (`restore`, `retry`, and `restart_fresh`) are public.
+All three are mutating operations; they must continue to enter through an exact
+coordinated Gateway execution ticket.
 
 ## Definition of done
 

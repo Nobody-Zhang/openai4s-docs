@@ -5,8 +5,8 @@ status: current
 audience:
   - contributors
   - operators
-verified_commit: a92e736
-last_verified: 2026-07-14
+verified_commit: b8ae8e966
+last_verified: 2026-12-29
 owner: OpenAI4S maintainers
 ---
 
@@ -128,6 +128,11 @@ The cursor units differ by projection and must not be mixed:
 | Public messages | `message_cursor` | Physical row-count boundary, normalized to the last included zero-based `seq`. |
 | Cells / Notebook | `cell_cursor` | Inclusive `state_revision` (falling back to historical `cell_index`). |
 
+A Cell belongs to the branch that the action group of its execution attempt
+names. A background Cell is recorded when it ends and has no attempt, so
+`execution_log.branch_id` holds the branch on which it ran. A Cell that no
+record places is on the first branch.
+
 A revert appends a new checkpoint with a `history_projection` descriptor. Rows
 from the abandoned interval remain in SQLite for audit, but branch-aware readers
 exclude them and append only new rows after the recorded resume boundary. Code
@@ -144,19 +149,25 @@ lock, rather than SQLite's default thread check, serializes in-process access.
 
 This design gives composite repositories a useful boundary: a checkpoint row,
 its structured state snapshot, and its branch-head update can commit together;
-branch activation can update the selected branch, conversation policy,
-Artifact heads, environment pin, and restorable structured state in one SQLite
+branch activation can update the selected branch, Artifact heads, environment
+pin, and restorable structured state in one SQLite transaction. A revert also
+puts back the session's own capability switches and permission rules in that
 transaction.
 
 The guarantee stops at the process boundary:
 
 - the `RLock` coordinates threads only in one daemon;
 - `get_store()` is a process-local singleton, not a distributed lock;
-- the current Store does not configure WAL mode or a cross-process busy policy;
+- the Store keeps SQLite's rollback journal in `TRUNCATE` mode rather than WAL
+  (a database another tool already switched to WAL stays in WAL), and its
+  connection waits up to five seconds for a competing lock before it
+  reports "database is locked"; that wait is the only cross-process policy;
 - the daemon pidfile prevents the normal CLI from starting a second daemon, but
   it is an operational guard rather than a database-level lease.
 
-Do not run multiple OpenAI4S daemons against the same data directory. External
+Some CLI commands, such as `openai4s run` and `openai4s init`, open the same
+database from their own process without checking whether a daemon is live. Do
+not run multiple OpenAI4S daemons against the same data directory. External
 readers should use supported read APIs or an offline copy, not an independent
 writer connection.
 
@@ -165,12 +176,35 @@ writer connection.
 services must therefore resolve Store-backed repositories through the current
 owner rather than retaining a repository from a closed Store.
 
+## Schema versions and upgrades
+
+The database records its schema version in `PRAGMA user_version`; this commit
+uses schema 54. Numbered migrations are recorded in `schema_migrations` with a
+checksum, and every pending step runs inside one explicit transaction. A
+database is therefore either fully at the new version or still fully at the old
+one: a failed step rolls back, and running the upgrade again is safe.
+
+Before migrating, the Store runs `PRAGMA integrity_check` and refuses to
+upgrade a damaged database. It then copies the database with SQLite's backup
+API to `openai4s.db.v<old>.bak`. When the upgrade commits, that copy is renamed
+`openai4s.db.pre-upgrade.bak` and replaces the copy an earlier upgrade kept, so
+at most one is kept. A failed upgrade keeps its own `.v<old>.bak` copy and
+leaves the kept one alone. An upgrade that applies the schema 33 step, which
+redacts raw `judge` state in the audit log, keeps no copy and deletes the
+earlier one. The kept copy holds everything the database held, including
+stored credentials; it is a database copy, not a backup of the data directory.
+
+A database newer than the running program is never written. Both a read-only
+preflight and the real connection raise `future_schema`, naming both versions,
+before any write. Downgrade is therefore unsupported; going back to an older
+release means restoring a data-directory copy taken before the upgrade.
+
 ## What a SQLite commit does not cover
 
 | Resource | Owner | Commit/publication point |
 |---|---|---|
 | SQLite records | `Store` and `storage/` repositories | Repository or composite-service transaction commit. |
-| Live workspace | kernel, file tools, Artifact manager, Workspace CAS restore | Individual filesystem writes or `os.replace`; multi-file operations are not all-or-nothing. |
+| Live workspace | kernel, file tools, Artifact manager, Workspace CAS restore | Individual filesystem writes or `os.replace`; a multi-file restore is not all-or-nothing. Only an empty branch folder is filled beside its place and then renamed into it. |
 | Artifact snapshot bytes | Artifact manager or Host data service | File copy/write followed or preceded by a separate SQLite binding, depending on the path. |
 | Python/R namespace | worker process and `KernelSupervisor` | A live worker pointer; namespace state disappears with that worker. |
 | Recovery candidate | recovery orchestrator | Published only after candidate validation; journal entries are separate commits. |
@@ -197,6 +231,7 @@ When adding persistence or a new projection:
 7. add tests for restart reconstruction, incomplete records, projection
    filtering, and a failure at every external commit boundary.
 
-The owning implementations are `openai4s/store.py`, `openai4s/storage/`,
-`openai4s/agent/ledger.py`, `openai4s/storage/branch_projection.py`, and the
-read services under `openai4s/server/`.
+The owning implementations are `openai4s/store.py`, `openai4s/storage/`
+(including `storage/migrations.py`), `openai4s/agent/ledger.py`,
+`openai4s/storage/branch_projection.py`, and the read services under
+`openai4s/server/`.

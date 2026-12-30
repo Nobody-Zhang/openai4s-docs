@@ -5,8 +5,8 @@ status: current
 audience:
   - contributors
   - operators
-verified_commit: a92e736
-last_verified: 2026-07-14
+verified_commit: b8ae8e966
+last_verified: 2026-12-29
 owner: OpenAI4S maintainers
 ---
 
@@ -112,6 +112,10 @@ flowchart LR
 | 公开消息 | `message_cursor` | 物理行数边界，会规范化为最后一条被纳入记录的、从零开始的 `seq`。 |
 | Cell / Notebook | `cell_cursor` | 包含端点的 `state_revision`（对历史数据回退使用 `cell_index`）。 |
 
+Cell 所属的分支由其执行尝试对应的动作组给出。后台 Cell 在结束时才被记录，且没有执行尝试，
+因此由 `execution_log.branch_id` 记录它运行时所在的分支。没有任何记录能确定分支的 Cell
+归入第一条分支。
+
 回退会追加一个带有 `history_projection` 描述符的新检查点。被放弃区间的行仍留在 SQLite
 中用于审计，但分支感知读取器会排除它们，只追加在所记录恢复边界之后产生的新行。因此，直接
 读取 `messages`、`execution_log` 或 `action_groups` 的代码可能会看到活动分支有意隐藏的
@@ -124,29 +128,49 @@ flowchart LR
 `check_same_thread=False`；进程内访问由共享锁串行化，而不是由 SQLite 默认的线程检查完成。
 
 该设计为复合存储库提供了一个有用边界：检查点行、其结构化状态快照和分支头更新可以
-一起提交；分支激活可以在一个 SQLite 事务中更新选中分支、对话策略、Artifact 头、环境固定
-配置以及可恢复的结构化状态。
+一起提交；分支激活可以在一个 SQLite 事务中更新选中分支、Artifact 头、环境固定配置以及
+可恢复的结构化状态。回退还会在同一事务中还原会话自身的能力开关与权限规则。
 
 这项保证止于进程边界：
 
 - `RLock` 只协调同一个守护进程内的线程；
 - `get_store()` 是进程本地单例，不是分布式锁；
-- 当前 Store 没有配置 WAL 模式或跨进程繁忙处理策略；
+- Store 使用 SQLite 回滚日志的 `TRUNCATE` 模式，而不是 WAL（已被其他工具切换为 WAL 的数据库
+  会保持 WAL）；其连接在报告
+  “database is locked” 之前最多等待五秒以获取被占用的锁，这一等待是唯一的跨进程策略；
 - 守护进程 pidfile 会阻止正常 CLI 启动第二个守护进程，但这只是运维保护，而不是数据库级租约。
 
-不要让多个 OpenAI4S 守护进程使用同一个数据目录。外部读取方应使用受支持的读取 API 或离线
-副本，而不是独立的写入连接。
+部分 CLI 命令（例如 `openai4s run` 与 `openai4s init`）会在自己的进程中打开同一个数据库，
+且不检查守护进程是否在运行。不要让多个 OpenAI4S 守护进程使用同一个数据目录。外部读取方应
+使用受支持的读取 API 或离线副本，而不是独立的写入连接。
 
 `Store.close()` 是幂等的，并且只会移除被缓存的那个确切 Store。之后针对同一路径调用
 `get_store()` 会创建新的连接代次。因此，长生命周期服务必须通过当前所有者解析 Store
 支持的存储库，而不能保留来自已关闭 Store 的存储库。
+
+## Schema 版本与升级
+
+数据库在 `PRAGMA user_version` 中记录其 schema 版本；本提交使用 schema 54。编号迁移连同
+校验和记录在 `schema_migrations` 中，所有待执行步骤都在同一个显式事务中运行。因此数据库
+要么完整处于新版本，要么仍完整处于旧版本：某一步失败会回滚，重新运行升级是安全的。
+
+迁移之前，Store 会运行 `PRAGMA integrity_check`，并拒绝升级已损坏的数据库。随后它使用
+SQLite 的 backup API 将数据库复制为 `openai4s.db.v<old>.bak`。升级提交后，该副本被重命名为
+`openai4s.db.pre-upgrade.bak`，并替换此前升级保留的副本，因此最多只保留一份。失败的升级会
+保留它自己的 `.v<old>.bak` 副本，并且不改动已保留的那一份。如果升级应用了 schema 33 步骤
+（它会脱敏审计日志中的原始 `judge` 状态），则不保留副本，并删除之前保留的副本。
+保留的副本包含数据库中的全部内容，包括其中存储的凭据；它只是数据库副本，不是数据目录的备份。
+
+运行中的程序绝不会写入比自身更新的数据库。只读预检与正式连接都会在任何写入之前抛出
+`future_schema`，并给出两个版本号。因此不支持降级；回到旧版本意味着恢复升级前制作的数据目录
+副本。
 
 ## SQLite 提交不覆盖的内容
 
 | 资源 | 所有者 | 提交/发布点 |
 |---|---|---|
 | SQLite 记录 | `Store` 和 `storage/` 存储库 | 存储库或复合服务事务提交。 |
-| 实时工作区 | 内核、文件工具、Artifact 管理器、Workspace CAS 恢复 | 单个文件系统写入或 `os.replace`；多文件操作并非全有或全无。 |
+| 实时工作区 | 内核、文件工具、Artifact 管理器、Workspace CAS 恢复 | 单个文件系统写入或 `os.replace`；多文件恢复并非全有或全无。例外是空的分支文件夹：先在它旁边准备好全部内容，再重命名到位。 |
 | Artifact 快照字节 | Artifact 管理器或 Host 数据服务 | 根据具体路径，在单独的 SQLite 绑定之前或之后复制/写入文件。 |
 | Python/R 命名空间 | worker 进程和 `KernelSupervisor` | 指向实时 worker 的指针；命名空间状态随该 worker 消失。 |
 | 恢复候选项 | 恢复编排器 | 仅在候选项验证后发布；日志条目单独提交。 |
@@ -168,6 +192,6 @@ flowchart LR
 6. 修改逻辑分支投影时保留物理审计行；
 7. 为重启重建、不完整记录、投影过滤以及每个外部提交边界上的故障添加测试。
 
-对应实现位于 `openai4s/store.py`、`openai4s/storage/`、
+对应实现位于 `openai4s/store.py`、`openai4s/storage/`（包括 `storage/migrations.py`）、
 `openai4s/agent/ledger.py`、`openai4s/storage/branch_projection.py`，以及
 `openai4s/server/` 下的读取服务。
