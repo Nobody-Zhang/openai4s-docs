@@ -259,7 +259,7 @@ HTTP 和 WebSocket 代码只是适配器。有状态行为应放在 `openai4s/se
 科学执行必须进入 `WebExecutionCoordinator`：提交 owner（`agent`、`user_repl`、`lifecycle` 或
 `recovery`），等待 FIFO 准入，绑定确切的 `KernelLease`，并在发布前标记为 finalizing。
 取消和中断适配器必须要求确切的 execution ID 与 owner 组合；绝不能重新引入会话级的宽泛中断。
-尚未轮到就被取消的请求返回 `409 execution_cancelled`；在那时被取消的消息或 Cell 返回 `200`，
+尚未轮到就被取消的请求返回 `409 execution_cancelled`；如果在排队时被取消的是消息或 Cell，则返回 `200`，
 其结果中为 `status: "cancelled"`。等待期间会话已切换到另一个分支的请求返回
 `409 branch_changed`。
 

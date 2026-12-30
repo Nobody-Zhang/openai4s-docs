@@ -193,7 +193,9 @@ An Artifact version that was deleted after the target checkpoint stays deleted.
 The revert leaves it out and names it in the result. An undo has no preview, so it
 is checked against what the revert left, also after a switch between branches: a
 file changed since the revert is a conflict, and no bytes move. A new file stays
-in the folder but is no longer listed.
+in the folder but is no longer listed. Once a message, a Cell, or a manual
+checkpoint has followed the revert, the undo is checked against that later
+checkpoint instead.
 
 The undo checkpoint is intentionally published before target bytes are
 applied. If a stage fails before the revert checkpoint commits, the service

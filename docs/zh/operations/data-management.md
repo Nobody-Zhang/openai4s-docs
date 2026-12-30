@@ -95,12 +95,12 @@ sudo install -d -m 0700 /var/backups/openai4s
 stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 sudo tar -C /var/lib -cpf "/var/backups/openai4s/data-${stamp}.tar" openai4s
 sudo sha256sum "/var/backups/openai4s/data-${stamp}.tar" \
-  > "/var/backups/openai4s/data-${stamp}.tar.sha256"
+  | sudo tee "/var/backups/openai4s/data-${stamp}.tar.sha256" > /dev/null
 
 sudo systemctl start openai4s
 ```
 
-请根据实际安装调整服务名和路径。如果数据目录本身是符号链接，请复制它指向的目录：只复制链接不算备份。`cp -aH` 会这样做，而 `cp -a` 只复制链接本身。不要把备份放在 `OPENAI4S_DATA_DIR` 内，否则会递归包含先前备份。限制归档与 checksum 的所有权；checksum 只能保护完整性，不能保护机密性。
+请根据实际安装调整服务名和路径。如果数据目录本身是符号链接，请复制它指向的目录：只复制链接不算备份。`cp -aH` 会复制链接指向的目录，而 `cp -a` 只复制链接本身。不要把备份放在 `OPENAI4S_DATA_DIR` 内，否则会递归包含先前备份。限制归档与 checksum 的所有权；checksum 只能保护完整性，不能保护机密性。
 
 ### 为什么只备份数据库或在线复制都不够
 
@@ -147,7 +147,7 @@ python -c \
 
 删除不会停止远程作业。如果 Session、branch 或 project 中可能仍有远程作业在运行，删除会以 `409 remote_jobs_running` 被拒绝，响应会说明作业的数量与所在位置。如果无法读取作业记录，响应为 `503 compute_record_unavailable`。这两种情况下都不会删除任何内容。请在作业所属 branch 打开时取消作业。若仍要删除，请在工作台再次询问时确认，或带上 `?leave_remote_jobs=1` 重新发送请求：作业会继续运行，租用的沙箱会继续计费，而 OpenAI4S 无法再列出或停止它们，也无法收集它们的文件。
 
-删除关联了文件夹的 Session 或 project 之前，会先把本地历史保存到该文件夹。如果保存失败，例如文件夹已被移动，则不会删除任何内容，响应为 `409 project_history_save_failed` 并附上原因。没有响应的文件夹（例如位于已断开的网络驱动器上）只会影响它自己的项目；其中的删除操作会等待十秒，然后同样被拒绝。项目的删除这样等待期间，其他项目也无法删除。若要跳过这次保存，请在项目设置中移除该文件夹的路径并保存，然后再次删除。文件夹中的文件会保留。
+删除关联了文件夹的 Session 或 project 之前，会先把本地历史保存到该文件夹。如果保存失败，例如文件夹已被移动，则不会删除任何内容，响应为 `409 project_history_save_failed` 并附上原因。没有响应的文件夹（例如位于已断开的网络驱动器上）只会影响它自己的项目；其中的删除操作会等待十秒，然后同样被拒绝。某个项目的删除正在这样等待时，其他项目也无法删除。若要跳过这次保存，请在项目设置中移除该文件夹的路径并保存，然后再次删除。文件夹中的文件会保留。
 
 请分别为以下数据定义保留策略：
 
@@ -161,7 +161,7 @@ python -c \
 ## 可移植性功能不是实例备份
 
 - **Artifact version restore**会验证旧快照并追加一个新的当前版本。它不会恢复数据库或 Session namespace。
-- **Checkpoint/recovery action**可以重建选定的 workspace 与 runtime state。任意 Python/R 内存对象不属于备份契约：OpenAI4S 只会在这些 Cell 当时运行的那个版本中恢复变量，因此升级后需要重新运行相应的 Cell。
+- **Checkpoint/recovery action**可以重建选定的 workspace 与 runtime state。任意 Python/R 内存对象不属于备份契约：只有当前的 OpenAI4S 版本与 Cell 运行时的版本相同，变量才会恢复，因此升级后需要重新运行相应的 Cell。
 - **Notebook export**保留 Cell 视图，但不保留 Host RPC、权限、持久 ledger state 或活动 namespace identity。
 - **Session package export**是一种确定性、已清理 secret 的交换格式。它不包含文件名带反斜杠的 workspace 文件，并把这些文件列在 tree 的 `skipped` 中。导入会刻意创建新 identity、降低 authority，并以隔离的 ended/view-only 状态打开，直到确认全新重启。它适合共享与检查，而不是逐字节恢复实例。
 - **只读分享**通过中继发布单个会话的脱敏快照。接收方的导入同样处于隔离状态；分享不是实例备份。

@@ -72,7 +72,7 @@ flowchart LR
 | 运维 | 更新检查与安装、遥测、诊断、doctor、工作流基准 | `update/`、`telemetry/`、`diagnostics.py`、`doctor.py`、`benchmark/` 与 `workflows/` | `test_update_*`、`test_telemetry_*`、`test_diagnostics*`、`test_doctor.py`、`test_benchmark_*` |
 | 实验性判断 | 默认关闭的语义判断层 | `judgment/`、`host/judgment.py` | `test_judgment_*` 测试集 |
 | 容器部署 | 镜像、Compose、Kubernetes manifest | `Dockerfile`、`compose.yaml`、`deploy/` | `tests/test_container_deployment.py`、`scripts/container_smoke.sh` |
-| 标准库参考手册 | 自动生成的 `host` 库、原生工具、CLI 与环境变量参考手册中由人编写的部分 | `docs/std/`、`scripts/build_std_book.py` | `tests/test_std_book.py` |
+| 标准库参考手册 | 自动生成的参考手册（覆盖 `host` 库、原生工具、CLI 与环境变量）中由人编写的部分 | `docs/std/`、`scripts/build_std_book.py` | `tests/test_std_book.py` |
 
 ## 兼容性边界
 

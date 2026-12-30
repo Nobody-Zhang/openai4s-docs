@@ -30,7 +30,7 @@ every bind; `openai4s url` prints a sign-in link.
   page asks a second time before it deletes it and says how to stop them: a
   deletion does not stop a remote job.
 - **Local project folders** — a project can be bound to an existing directory
-  (New project / Project settings → Local folder → Browse), and **Project
+  (New project / Project settings → "Project folder" → "Browse folders"), and **Project
   files** browses it and previews text files. The agent can list, search, and
   read the folder and import individual data files into its session workspace;
   the folder tools are read-only. Binding does not upload or preload the

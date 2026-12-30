@@ -189,7 +189,7 @@ The jobs of a sandbox that the provider does not know stay open in the same way,
 and a cancel ends them on record only. The sandbox may have been removed. Or the
 provider is asked with other credentials than those that created it, or `docker`
 leads to another Docker by now, and then the sandbox may still be running and
-billing: go back to the former credentials or to that Docker, and refresh.
+billing: go back to the former credentials or to the former Docker, and refresh.
 
 Close every handle when its work is done, but not while a job of another handle
 still runs in the same sandbox: a close destroys the sandbox, and the jobs still
@@ -263,7 +263,7 @@ The built-in `REMOTE_GPU_PROVISIONER` is an LLM-driven specialist that inspects 
 
 ## Provenance and result handling
 
-The purpose-built services can attach a remote environment/provenance JSON block supplied by the wrapper to the producing Cell's Artifact environment snapshot. It goes into the files that the calling Cell wrote, and into no others. In a background Cell, or while another Cell is running, only a file that the Cell opened itself or wrote through `host` gets it. The files of a background Cell that a sub-agent started get none. Missing or malformed remote provenance is non-fatal. Treat it as remote-supplied metadata, not attestation.
+The purpose-built services can attach a remote environment/provenance JSON block supplied by the wrapper to the producing Cell's Artifact environment snapshot. It goes into the snapshots of the files that the calling Cell wrote, and into no others. In a background Cell, or while another Cell is running, only a file that the Cell opened itself or wrote through `host` gets it. The files of a background Cell that a sub-agent started get none. Missing or malformed remote provenance is non-fatal. Treat it as remote-supplied metadata, not attestation.
 
 For any remote path, capture at least:
 

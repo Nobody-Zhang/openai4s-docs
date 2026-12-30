@@ -125,7 +125,7 @@ Stop 还使用额外的 `admission_lock`、`stop_requested` 和 `stop_finished` 
 
 `CellExecutionService` 拥有正常 Web Cell 顺序。对于可见的流式 Agent 或开发者 REPL Cell：
 
-1. 获取会话的捕获租约。启用 `OPENAI4S_STAGE1_TRUSTED_DELIVERY`（默认关闭）时，如果仍有后台 Cell 在运行，该 Cell 会在此处被拒绝，此时尚未产生任何 Cell ID、执行尝试或工作区副作用。
+1. 获取会话的捕获租约。启用 `OPENAI4S_STAGE1_TRUSTED_DELIVERY`（默认关闭）时，如果仍有后台 Cell 在运行，准备执行的这个 Cell 会在此处被拒绝，此时尚未产生任何 Cell ID、执行尝试或工作区副作用。
 2. 分配服务器 Cell ID。
 3. 在语言准备之前，分配持久执行尝试并将其标记。Store 在同一步中取得会话的下一个单调 Cell/状态修订号，因此该 Cell 不会与恰好在此刻结束的后台 Cell 共用编号。
 4. 运行 Skill 网络接纳中与沙箱姿态无关的那一半，使被拒绝 Skill 的引导代码永不执行（终止状态 `skill_network_refused`）。此时已被取消的 Cell 会记录为 `interrupted`，不会为它启动内核。

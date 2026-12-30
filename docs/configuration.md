@@ -73,7 +73,7 @@ model, base URL, and key stored by Settings → Models or `openai4s init` are
 read before any environment variable, so editing `.env` does not change a
 model that was saved once. `openai4s doctor` says where the reported model came
 from and names an environment variable that a saved value overrides. The base
-URL of a saved profile is either empty, which means the provider's default, or
+URL of a saved profile is either empty, in which case it resolves as above, or
 an absolute `http://` or `https://` URL; anything else is refused. The
 `openai_responses` provider uses the stateless Responses API wire and preserves
 function-call/reasoning output items across turns; its current adapter is

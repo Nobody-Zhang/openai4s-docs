@@ -79,7 +79,7 @@ Serve `openai4s.org/docs/` as generated static files under a separate web-server
 
 Use `enforce` for an unattended or remote trusted-host service. Install `bubblewrap` on Linux and verify user-namespace/container restrictions allow its real self-test. On macOS, verify `sandbox-exec` in the exact service context. A passing developer-shell test does not prove a supervisor-constrained service can start the sandbox.
 
-Sandbox status is per started Python/R generation. Before either language runs, the Workbench correctly reports `not_started`. Diagnostics shows which network a new local kernel is expected to have, and says so when no Cell can run with the current settings, but it does not run the self-test. Exercise every enabled language after deployment and after changes to the OS, service unit, interpreter, or mount layout.
+Sandbox status is per started Python/R generation. Before either language runs, the Workbench correctly reports `not_started`. Diagnostics shows which network a new local kernel is expected to have, and says so when no Cell can run with the current settings. Opening it does not run the self-test; "Run checks" does. Exercise every enabled language after deployment and after changes to the OS, service unit, interpreter, or mount layout.
 
 The current boundary is intentionally limited:
 

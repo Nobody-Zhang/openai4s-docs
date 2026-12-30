@@ -100,7 +100,7 @@ owner: OpenAI4S maintainers
   `POST /api/v1/frames/{fid}/kernel/start`），
   若因停止 kernel 或关闭会话而在队列中被取消，返回 `409 execution_cancelled`；
   若会话在此期间切换到另一个分支，返回 `409 branch_changed`。
-  调用方等待其结果的消息或 Cell 被取消时返回 `200`，
+  消息或 Cell 在队列中被取消、而调用方正在等待其结果时，返回 `200`，
   结果为 `status: "cancelled"`。
 - 工作台的 `api()` 辅助函数读取 `body.error || body.detail`，因此会显示
   Gateway 的错误文本。为兼容外部适配器，`detail` 仍被接受。
@@ -189,7 +189,7 @@ owner: OpenAI4S maintainers
 | `GET /projects/{pid}/action-timeline?limit=` | 有界的跨会话安全 Timeline 投影，带会话标签。非整数、零或负数的 `limit` → `400 invalid_limit`；默认 500，上限 2000。 |
 | `GET /projects/{pid}/lineage?limit=` | 项目范围的 Artifact/版本谱系图，节点/边数有界。同样的 `invalid_limit` 规则；默认 2000，上限 5000。 |
 | `PUT\|PATCH /projects/{pid}` | 更新 `name`/`description`/`context`/`folder_path` → 项目 JSON。省略 `folder_path` 保留绑定；null/空值解除绑定。未知 id 返回 `404 project not found`，且不写入任何内容。 |
-| `DELETE /projects/{pid}` | 删除项目及其 frames，并删除 artifact 文件和会话工作区 → `{"ok":true,"freed_files","freed_sessions"}`。其中某个会话可能仍有远程作业在运行时，返回 `409 remote_jobs_running` 且不删除任何内容，响应体与 `?leave_remote_jobs=1` 同 `DELETE /frames/{fid}`；调用方无权查看的会话，其作业计入 `live_jobs`，但 `places` 不列出这些会话。`409 project_history_save_failed` 表示未能先保存所绑定项目文件夹的历史；项目保留。 |
+| `DELETE /projects/{pid}` | 删除项目及其 frames，并删除 artifact 文件和会话工作区 → `{"ok":true,"freed_files","freed_sessions"}`。其中某个会话可能仍有远程作业在运行时，返回 `409 remote_jobs_running` 且不删除任何内容，响应体以及 `?leave_remote_jobs=1` 的用法与 `DELETE /frames/{fid}` 相同；调用方无权查看的会话，其作业计入 `live_jobs`，但 `places` 不列出这些会话。`409 project_history_save_failed` 表示未能先保存所绑定项目文件夹的历史；项目保留。 |
 | `GET /projects/{pid}/notes` | `{"notes":[note…]}`。 |
 | `POST /projects/{pid}/notes` | 请求体 `{content}` → 笔记 JSON。 |
 | `DELETE /notes/{note_id}` | `{"ok":true}`，未知 id 也如此（团队模式：非管理员得到 `404`）。 |
@@ -246,7 +246,7 @@ owner: OpenAI4S maintainers
 
 | 方法与路径 | 行为 |
 | --- | --- |
-| `POST /frames/{fid}/decision` | 回答待处理的 `await_permission` 提示。请求体 `{decision_id,allow,scope?("once"),pattern?,message?}`。实时决定返回 `{ok,decision_id,allow,scope,resolution_context:"live_thread",requires_continue:false,original_action_executed:null}`，并唤醒那个被阻塞的确切调用。守护进程重启之后，它返回 `resolution_context:"after_restart"`、`original_action_executed:false`，对批准还返回 `requires_continue:true`；不会重放任何已存储的参数。重启后的 `once` 批准还会返回其精确授权的 `continuation_expires_at` 与 `continuation_authorization`；更宽的范围会持久化一条常设规则。规则不会匹配任何请求的网络访问回答返回 `400 network_rule_refused`，提示保持待处理。拒绝的响应带有 `ok:false`、`error` 与 `code`：未知的决定与属于其他会话的决定同为 `404 decision_not_found`，冲突的决定为 `409`，已过期的为 `410 decision_expired`。 |
+| `POST /frames/{fid}/decision` | 回答待处理的 `await_permission` 提示。请求体 `{decision_id,allow,scope?("once"),pattern?,message?}`。实时决定返回 `{ok,decision_id,allow,scope,resolution_context:"live_thread",requires_continue:false,original_action_executed:null}`，并唤醒那个被阻塞的确切调用。守护进程重启之后，它返回 `resolution_context:"after_restart"`、`original_action_executed:false`，对批准还返回 `requires_continue:true`；不会重放任何已存储的参数。重启后的 `once` 批准还会返回其精确授权的 `continuation_expires_at` 与 `continuation_authorization`；更宽的范围会持久化一条常设规则。规则不会匹配任何请求的网络访问回答返回 `400 network_rule_refused`，提示保持待处理。决定未被接受时，响应带有 `ok:false`、`error` 与 `code`：未知的决定与属于其他会话的决定同为 `404 decision_not_found`，冲突的决定为 `409`，已过期的为 `410 decision_expired`。 |
 | `GET /frames/{fid}/permissions` | `{"root_frame_id","project_id","rules":{"global":[…],"project":[…],"conversation":[…]}}`——对该对话生效的规则，按作用范围分组。 |
 | `POST /permissions` | 插入或更新规则。请求体 `{scope("global"),scope_id?,frame_id?,tool("*"),pattern("*"),decision("ask")}`；省略 `scope_id` 但给出 `frame_id` 时，从 frame 推导 scope id → `{"ok":true,"rule_id"}`。`request_network_access` 的模式会被规范化为它所指的主机。 |
 | `POST /permissions/reset` | 重新植入默认规则 → `{"ok":true,"rules":[…]}`。 |
@@ -316,7 +316,7 @@ UI 标注的状态变更游标，不是序列化的变量状态，也不能证�
 | `GET /frames/{fid}/branches` | 分支树，以及检查点和能力描述符。GET 不会创建初始分支/检查点。 |
 | `GET\|POST /frames/{fid}/checkpoints` | 列出或创建不可变检查点。`/branches/checkpoints` 是别名。POST 接受 `branch_id`、`reason`、`expected_head`。`branch_id` 是调用方正在显示的分支：当前打开的是另一个分支时返回 `409 branch_changed`，且不执行任何操作。 |
 | `POST /frames/{fid}/branches/fork` | 请求体必须恰好选择 `from_checkpoint_id`、`from_cell_id` 或 `from_message_id` 之一；可选 `name`。Cell/消息来源只能通过本根会话中精确的边界检查点解析。没有这种检查点的旧历史返回 409。`before_source: true`（仅与 `from_message_id` 一起）从该问题之前刚拍下的检查点分叉。新分支有独立工作区，并保持非活动/只读。 |
-| `POST /frames/{fid}/branches/{branch_id}/activate` | 精确的 FIFO 生命周期变更。停止旧分支运行时；离开的分支若有改动，先存入一个内部检查点；再原子地选择所请求分支/检查点的附属状态，并返回 `status: active\|partial\|failed` 以及逐维度的应用/恢复细节。被打开分支文件夹中的文件从不会被覆盖：`dimensions.workspace` 给出已改动、缺失和新增文件的数量，`dimensions.artifacts.missing` 列出自检查点以来被删除的文件。会话自身的权限规则以及 Skill 与 specialist 开关保持不变（`applied:false`）。有后台 Cell 在运行时返回 `409 trusted_capture_busy`。它从不修改旧分支的历史。 |
+| `POST /frames/{fid}/branches/{branch_id}/activate` | 精确的 FIFO 生命周期变更。停止旧分支的运行时；旧分支若有改动，先把它存入一个内部检查点；再原子地选择所请求分支/检查点的附属状态，并返回 `status: active\|partial\|failed` 以及逐维度的应用/恢复细节。被打开分支文件夹中的文件从不会被覆盖：`dimensions.workspace` 给出已改动、缺失和新增文件的数量，`dimensions.artifacts.missing` 列出自检查点以来被删除的文件。会话自身的权限规则以及 Skill 与 specialist 开关保持不变（`applied:false`）。有后台 Cell 在运行时返回 `409 trusted_capture_busy`。它从不修改旧分支的历史。 |
 | `DELETE /frames/{fid}/branches/{branch_id}` | 删除既非活动分支、也非主线的分支 → `{ok,root_frame_id,branch_id,deleted_at}`，并广播 `branch_deleted` 事件。分支只作墓碑标记，不抹除记录：它从分支列表中消失，也不能再被激活。`404 branch_not_found`；`409 branch_active`、`branch_main_line` 或 `session_busy`；该分支上可能仍有远程作业在运行时返回 `409 remote_jobs_running`，规则同 `DELETE /frames/{fid}`。 |
 | `POST /frames/{fid}/revert/preview` | 请求体 `{target_checkpoint_id,branch_id?}` → `{preview}`，包括工作区/消息/动作/Notebook/artifact/环境/权限/能力差异及冲突。`capabilities` 只列出为会话自身开启或关闭的 Skill 与 specialist。`/branches/revert-preview` 是别名。 |
 | `POST /frames/{fid}/revert/apply` | 经过冲突检查的仅追加 revert，会使活动 kernel 失效；无法安全应用时返回 409。项目记忆是共享的，所以 revert 只撤销本会话自检查点以来的记忆变更。它会恢复检查点为会话自身记录的权限规则以及 Skill 与 specialist 开关。`projection.artifacts.missing` 列出自检查点以来被删除的文件。`branch_id` 不是当前打开的分支时返回 `409 branch_changed`。`/branches/revert` 是别名。 |
@@ -369,7 +369,7 @@ Notebook 标题栏和来源执行视图下载的是 Notebook 导出路由的 cle
 `/review`、`/reproduction`、`/artifacts/versions/{version_id}/vector` 与
 `/page-preview`，以及 `GET /projects/{pid}/artifact-index`——它们都不执行
 Artifact 内容。`/reproduction` 的响应带 `script_outdated`：
-为 `true` 时，已保存的 `script` 可能因所依据的 Cell 而含有错误的值；
+为 `true` 时，已保存的 `script` 中的变量可能取自错误的 Cell，因此值可能不对；
 `cells` 给出正确的 Cell。
 
 ### Skills / agents / specialists / connectors
@@ -397,7 +397,7 @@ Artifact 内容。`/reproduction` 的响应带 `script_outdated`：
 | `GET /connectors/directory` | `{"directory":[…]}`——精选的安装列表。演示用的 `example` 服务器只在 `OPENAI4S_DEMO_CONNECTOR=1` 时列出。 |
 | `PUT\|PATCH /connectors/{id}/enabled` | `{"ok":true}`。 |
 | `POST /connectors/{id}/probe` | 启动服务器并列出工具；未知 id → 404。 |
-| `POST /connectors/{id}/call` | 请求体 `{tool,args}`（对 DataPro 还可带 `frame_id?`，即其结果归入索引的会话）→ 工具结果；调用失败时返回 `502 connector_failed`，不回显服务器自己的消息。 |
+| `POST /connectors/{id}/call` | 请求体 `{tool,args}`（对 DataPro 还可带 `frame_id?`，指定其结果编入哪个会话的索引）→ 工具结果；调用失败时返回 `502 connector_failed`，不回显服务器自己的消息。 |
 | `DELETE /connectors/{id}` | 断开并删除 → `{"ok":true}`。 |
 
 ### Compute / environments / kernel packages
@@ -415,7 +415,7 @@ Artifact 内容。`/reproduction` 的响应带 `script_outdated`：
 | `POST /compute/jobs` | 请求体 `{command\|code,kind("bash"),cwd?,deadline_s?}` → 作业行。`deadline_s` 默认一小时，必须在 (0, 24 h] 内；拒绝带稳定的 `code` 和非 200 状态码。**本地代码执行端点**——它以守护进程自身账户运行命令，位于访问令牌和 Origin 检查之后；团队模式下仅限管理员。 |
 | `POST /compute/jobs/{id}/cancel` | `{"ok":true,"status"}`。未知 id 返回 `404 job_not_found`；停止未能结束的作业返回 `500 job_cancel_failed`。 |
 | `GET /compute/jobs/{id}` | 作业行及 `output`；未知 id 返回 `404 job_not_found`。 |
-| `GET /frames/{fid}/compute/tasks?limit=&state=&cursor=` | 会话当前打开的分支在册的远程作业 → `{tasks,live_count,total_live_count,has_more,next_cursor,polled:false}`。只读取记录，不联系任何主机。`limit` 最大为 200（也是默认值）；`state` 为 `all` 或 `live`；取值错误返回 `400 invalid_limit`、`invalid_state` 或 `invalid_cursor`。记录无法读取时返回 `503 compute_record_unavailable`。 |
+| `GET /frames/{fid}/compute/tasks?limit=&state=&cursor=` | 会话当前打开的分支上记录的远程作业 → `{tasks,live_count,total_live_count,has_more,next_cursor,polled:false}`。只读取记录，不联系任何主机。`limit` 最大为 200（也是默认值）；`state` 为 `all` 或 `live`；取值错误返回 `400 invalid_limit`、`invalid_state` 或 `invalid_cursor`。记录无法读取时返回 `503 compute_record_unavailable`。 |
 | `POST /frames/{fid}/compute/tasks/{job_id}/refresh` | 向主机询问一个作业；作业已结束时取回并登记其文件 → 该作业，带 `polled`。主机没有给出可用的答复，或记录已显示作业结束时，`polled` 为 `false`。 |
 | `POST /frames/{fid}/compute/tasks/{job_id}/cancel` | 请求体 `{"confirm":true}`（否则 `400 confirmation_required`）→ `{outcome,task}`。`200 cancel_confirmed`；作业可能仍在运行并计费时返回 `202 cancel_indeterminate`，带 `reason` 与 `hint`；若 `reason` 为 `sandbox_unconfirmed`，则作业已结束，但其沙箱可能仍在计费；作业此前已结束时返回 `409 already_terminal`，作业如何结束见 `task`；会话没有该作业的记录时返回 `404 not_found`；`503 compute_record_unavailable`。对 `byoc:*` provider，取消会销毁沙箱，其中的其他作业也随之结束。 |
 | `GET /environments/status` | `{"environments":[{language,status,python_version,package_count,packages,preinstall}],"standard_profile_readiness":{…}}`。就绪对象始终存在，除非开启了可信交付开关，否则报告 `feature_disabled`。 |
@@ -459,7 +459,7 @@ Artifact 内容。`/reproduction` 的响应带 `script_outdated`：
 | `/mhs-lab/…` | OpenMHS 模拟实验室：状态、活动、结果、链校验、设备市场、设备安装/移除、启动/停止、设置、急停、重置。没有 OpenMHS 时只有 `status` 与 `setup` 应答；其他路由返回 `404 mhs_lab_unavailable`。 | 可导入 OpenMHS 时为 **Implemented**；团队模式下操作员动作仅限管理员 |
 | `/volcengine/…` | 包装官方 `arkcli` 的火山引擎 Ark 账户连接器；从不返回 IAM 标识、令牌或密钥。 | **Implemented**；需要 `arkcli` |
 | `/frames/{fid}/auto-mode`、`/frames/{fid}/auto-audits` | Auto Mode 选择的读取/配置，以及审计列表。不存在状态转换端点；除非开启 `OPENAI4S_STAGE2_AUTO_RUN_STORAGE`，PATCH 返回 `409 auto_mode_storage_disabled`。 | **Partial** |
-| `/shares`、`/frames/{id}/shares`、`/shares/{id}` | 通过你自己运营的出站中继发布的只读会话分享；分享被禁用或中继未配置时返回 `403`。过期的分享到期即停止提供。 | **Implemented**，默认关闭 |
+| `/shares`、`/frames/{id}/shares`、`/shares/{id}` | 通过你自己运营的出站中继发布的只读会话分享；分享被禁用或中继未配置时返回 `403`。分享到期后即停止提供。 | **Implemented**，默认关闭 |
 | `/orchestration/jobs/…`、`/orchestration/profiles` | 与后端无关的批处理作业，写成持久行并由协调器提交；默认在本机运行，`cluster.toml` 配置了调度器时交给调度器。作业属于提交者；管理员可见全部，他人的作业返回 `404`。 | **Implemented**（批处理） |
 | `/sessions/{id}/compute`、`/sessions/{id}/compute/release` | 把会话的 kernel 放到已授予的资源上。内置的本地与 Slurm 后端以 `409 remote_isolation_required` 拒绝交互式放置。 | **Partial** |
 | `/attention`、`/frames/{id}/seen`、`/session-pins` | 跨会话的“等你处理”列表、按人记录的已读标记，以及置顶会话。 | **Implemented** |

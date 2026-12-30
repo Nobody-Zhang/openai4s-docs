@@ -106,7 +106,7 @@ Any other value in this variable, or a value that is not recognized in `OPENAI4S
 
 A team-mode local Cell is stricter: its session read policy is an authorization boundary, so `auto` may not degrade, `off` is refused, and a missing backend or failed self-test prevents the Cell from starting. That policy additionally hides the whole data directory, other members' areas, and stale sibling kernel temp directories, and re-exposes only the current workspace, private temp, and exact read-only session inputs.
 
-`OPENAI4S_KERNEL_ALLOW_RAW_NETWORK=1` is a host-global compatibility override. It should not be enabled routinely. Sandbox status belongs to an exact worker generation and remains `not_started` until a Python/R worker actually runs the test. The Security panel shows what a running kernel measured. Diagnostics shows which network a new local kernel is expected to have, and says so when no Cell can run with the current settings.
+`OPENAI4S_KERNEL_ALLOW_RAW_NETWORK=1` is a host-global compatibility override. It should not be enabled routinely. Sandbox status belongs to an exact worker generation and remains `not_started` until a Python/R worker actually runs the test. The "Sandbox and permissions" panel of the Action Timeline shows what a running kernel measured. Diagnostics shows which network a new local kernel is expected to have, and says so when no Cell can run with the current settings.
 
 This is a process containment layer, not a VM, seccomp policy, or tenant boundary. Host-side services and local compute jobs are outside it.
 
@@ -192,7 +192,7 @@ The credential itself is not placed in the helper environment. The in-helper scr
 
 `OPENAI4S_COMPUTE_CONFINEMENT` (default `auto`) runs the helper inside Seatbelt or bubblewrap: the user's home is out of reach, writes are confined to the job's stage directory, and on macOS keychain services are denied. The network is deliberately not isolated, because calling a provider's API is the helper's job. `enforce` refuses every `byoc:*` operation where no boundary can be established; `auto` degrades visibly in those cases; `off` skips the wrapping.
 
-Docker can mount the home directory for whoever talks to it. On Linux its default socket is therefore hidden from the helper, and on macOS only the helper of the built-in NVIDIA provider can connect to it. A provider of your own that needs Docker works with a daemon that listens on TCP, or without the boundary (`off`). Neither the daemon nor the next helper follows a link that a provider leaves in the directory it shares with the daemon, or in place of that directory.
+Docker can mount the home directory for whoever talks to it. On Linux its default socket is therefore hidden from the helper, and on macOS only the helper of the built-in NVIDIA provider can connect to it. A provider of your own that needs Docker works with a daemon that listens on TCP, or without the boundary (`off`). Neither the OpenAI4S daemon nor the next helper follows a link that a provider leaves in the directory it shares with that daemon, or in place of that directory.
 
 The remote capability registry stores SSH aliases and service metadata, not private keys. `host.fold` and `host.score_mutations` return errors when a service is absent or produces no parseable result; they do not synthesize scientific output. A capability registration probe currently proves a path/executable check, not scientific correctness or ongoing service health.
 

@@ -35,7 +35,7 @@ owner: OpenAI4S maintainers
 
 `stepfun` 默认使用阶跃星辰 Step Plan 订阅通道（`https://api.stepfun.ai/step_plan/v1`），并读取 `STEP_API_KEY` 或 `STEPFUN_API_KEY` 作为 native 密钥变量。`ollama` 默认使用 Ollama 云端端点（`https://ollama.com/v1`）和 `OLLAMA_API_KEY`；使用本地 Ollama 服务时，把 base URL 设为 `http://127.0.0.1:11434/v1`，模型设为已安装的名称。对 `ark` 和 `stepfun`，Engine 从第一次调用起就把自己的 `run_cell` 与其他工具一并提供，因为这些模型往往调用工具而不是写围栏代码块；其他 provider 只有在连续两次宣布要运行 Cell 却没有发出时才会得到它。
 
-`base_url` 和 `model` 按**特定 provider 的 OpenAI4S 变量 → 通用 OpenAI4S 变量 → provider 内置默认值**解析。`api_key` 依次检查特定 provider 的 OpenAI4S 变量和通用的 `OPENAI4S_LLM_API_KEY`，再尝试 provider 约定的 native 变量（例如 `ANTHROPIC_API_KEY`）；凭据没有默认值。**已保存的设置优先于以上所有来源：** Settings → Models 或 `openai4s init` 保存的 provider、模型、base URL 和密钥会先于任何环境变量被读取，因此模型一旦保存，修改 `.env` 不会改变它。`openai4s doctor` 会说明所报告的模型来自哪里，并指出被已保存值覆盖的环境变量。已保存配置中的 base URL 要么留空（使用 provider 的默认值），要么是绝对的 `http://` 或 `https://` URL，其他写法会被拒绝。`openai_responses` provider 使用无状态 Responses API wire，并在多轮对话间保留函数调用与 reasoning output items；当前适配器仅支持文本和工具。
+`base_url` 和 `model` 按**特定 provider 的 OpenAI4S 变量 → 通用 OpenAI4S 变量 → provider 内置默认值**解析。`api_key` 依次检查特定 provider 的 OpenAI4S 变量和通用的 `OPENAI4S_LLM_API_KEY`，再尝试 provider 约定的 native 变量（例如 `ANTHROPIC_API_KEY`）；凭据没有默认值。**已保存的设置优先于以上所有来源：** Settings → Models 或 `openai4s init` 保存的 provider、模型、base URL 和密钥会先于任何环境变量被读取，因此模型一旦保存，修改 `.env` 不会改变它。`openai4s doctor` 会说明所报告的模型来自哪里，并指出被已保存值覆盖的环境变量。已保存配置中的 base URL 要么留空（按上述顺序解析），要么是绝对的 `http://` 或 `https://` URL，其他写法会被拒绝。`openai_responses` provider 使用无状态 Responses API wire，并在多轮对话间保留函数调用与 reasoning output items；当前适配器仅支持文本和工具。
 
 部署可以在四种已发布 wire 之一上注册新的 provider，而无需修改对话路由；参见[后端扩展指南](backend-extension-guide.md)中的“添加 LLM 供应商或模型”一节。
 
@@ -67,15 +67,15 @@ openai4s env apply python r --repair
 
 `OPENAI4S_SEED_DEMO`（`0`）——设为 `1` 可在启动时运行内置示例分析。未设置时，新启动的实例不运行任何 Cell，也不调用任何外部 API；工作台改为通过一个按钮提供该示例。
 
-`OPENAI4S_NOTEBOOK_REPL`（未设置）——设为 `1` 可强制开启 Web UI 中的手动 Notebook 单元（在右侧面板运行任意内核代码）。未设置时，它跟随设置中的“手动 Notebook 单元”开关，该开关默认关闭；关闭期间 Notebook 是只读执行轨迹（参见[安全架构](security.md)）。
+`OPENAI4S_NOTEBOOK_REPL`（未设置）——设为 `1` 可强制开启 Web UI 中的手动 Notebook 单元（在右侧面板运行任意内核代码）。未设置时，它跟随设置中的“Notebook 手动单元”开关，该开关默认关闭；关闭期间 Notebook 是只读执行轨迹（参见[安全架构](security.md)）。
 
 `OPENAI4S_TEAM_MODE`（未设置）——设为 `1` 后，需显式开启的多用户模式要求账户登录。账户通过 `openai4s user` 管理。团队模式并不使守护进程可以安全地对外暴露；请把它放在 TLS 反向代理或 SSH 隧道之后。
 
 `OPENAI4S_EGRESS`（未设置时为 `ask`）——智能体网页工具以及经内核出口代理的 Cell HTTP(S) 所用的网络出口模式。默认的 `ask` 会在访问 Settings → Network 中已开启的白名单类别之外的主机之前弹出域名审批卡片，无人值守的运行会被拒绝；`allowlist` 严格应用域名白名单；`off` 不做任何检查。未设置该变量时，模式跟随网络设置页面；设置后，该开关会被锁定。
 
-`TINYFISH_API_KEY`、`SPECSTREAM_API_KEY`、`OPENAI4S_TAVILY_API_KEY` 和 `YDC_API_KEY`（You.com）——备用网页搜索引擎的密钥。也可以在 Settings → Network 中保存它们，各引擎的开关和顺序同样在该页面设置。配置了 Agent Plan key 时，由 Doubao Search 先于这些引擎回答；如果配置了 Ollama 网页搜索，则它优先于以上所有引擎。TinyFish、SpecStream 和免密钥的 Parallel 默认关闭；TinyFish、SpecStream 和 Tavily 只有在有密钥时才能使用。
+`TINYFISH_API_KEY`、`SPECSTREAM_API_KEY`、`OPENAI4S_TAVILY_API_KEY` 和 `YDC_API_KEY`（You.com）——备用网页搜索引擎的密钥。也可以在 Settings → Network 中保存它们，各引擎的开关和顺序同样在该页面设置。配置了 Agent Plan key 时，豆包搜索（Doubao Search）优先于这些引擎；如果配置了 Ollama 网页搜索，则它优先于以上所有引擎。TinyFish、SpecStream 和免密钥的 Parallel 默认关闭；TinyFish、SpecStream 和 Tavily 只有在有密钥时才能使用。
 
-`OPENAI4S_KERNEL_SANDBOX`（`auto`）——`enforce` 在 Seatbelt 或 bubblewrap 无法证明边界时以关闭方式失败；`auto` 发出警告后在无沙箱状态下继续；`off` 关闭操作系统边界。取其他任何值时，所有内核都不会启动。团队模式下若无法建立边界，即使在 `auto` 下 Cell 也会被拒绝。当前设置下没有任何 Cell 能运行时，Diagnostics 页面会说明这一点。
+`OPENAI4S_KERNEL_SANDBOX`（`auto`）——`enforce` 在 Seatbelt 或 bubblewrap 无法证明边界时以关闭方式失败；`auto` 发出警告后在无沙箱状态下继续；`off` 关闭操作系统边界。取其他任何值时，所有内核都不会启动。团队模式下若无法建立边界，即使在 `auto` 下 Cell 也会被拒绝。当前设置下没有任何 Cell 能运行时，“诊断与更新”（Diagnostics）页面会说明这一点。
 
 ## 可选 Jupyter 适配器
 

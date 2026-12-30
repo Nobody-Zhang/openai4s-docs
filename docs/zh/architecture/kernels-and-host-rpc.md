@@ -79,11 +79,11 @@ Web 会话仅在控制平面工作需要时，才首次创建会话范围的 `Ho
 - Skill 附属文件加载事件，仅作为不可信诊断保留；以及
 - 一个最终 `response` 帧。
 
-携带其他 Cell ID 的 `response` 或 `stdout_chunk` 不会归入当前 Cell。响应契约包括 Cell ID、捕获的 `stdout`、捕获的 `stderr`、`error`、`interrupted`、跟踪信息、门控信息、Cell 读取过的文件（`files_read`）、Python 还包括它为写入而打开的工作区文件（`files_written`），以及一个 `usage` 对象。管理器还会添加 Host 侧字段，例如出站代理为该 Cell 拒绝过的目标。Web 调用方提供持久 Cell ID，使工作进程响应、溯源、制品和执行尝试引用同一身份。
+携带其他 Cell ID 的 `response` 或 `stdout_chunk` 不会归入当前 Cell。响应契约包括 Cell ID、捕获的 `stdout`、捕获的 `stderr`、`error`、`interrupted`、跟踪信息、门控信息、Cell 读取过的文件（`files_read`）和一个 `usage` 对象；Python 的响应还包括 Cell 为写入而打开的工作区文件（`files_written`）。管理器还会添加 Host 侧字段，例如出站代理为该 Cell 拒绝过的目标。Web 调用方提供持久 Cell ID，使工作进程响应、溯源、制品和执行尝试引用同一身份。
 
 设置 `OPENAI4S_EGRESS=allowlist` 时，除非内核沙箱已强制实施、通过自检且网络被阻断，否则管理器会在写出任何 `execute` 帧之前以 `egress_boundary_unavailable` 拒绝该 Cell；远程内核一律被拒绝。
 
-`Kernel._protocol_transaction_lock` 一次只允许一个 Host 线程向工作进程写入请求并消费帧。空闲变量检查使用专用请求，但不会等待该锁；若锁已占用，它会以 Busy 失败，而不会成为第二个读取者。如果某个被调用方放弃的 Cell 尚未作答，变量检查同样以 Busy 失败。`KernelSupervisor` 只协调身份和信号——不会代理 `execute` 或检查管道。
+`Kernel._protocol_transaction_lock` 一次只允许一个 Host 线程向工作进程写入请求并消费帧。空闲变量检查使用专用请求，但不会等待该锁；若锁已占用，它会以 Busy 失败，而不会成为第二个读取者。如果调用方已经放弃某个 Cell，而该 Cell 尚未作答，变量检查同样以 Busy 失败。`KernelSupervisor` 只协调身份和信号——不会代理 `execute` 或检查管道。
 
 此单读取者规则是一个**契约**。添加其他读取线程、在监督器中读取响应，或在某个 Cell 拥有事务期间发送第二个 execute 请求，都可能使工作进程协议失去同步。
 
@@ -169,7 +169,7 @@ R 解释器解析依次检查选定环境自身的 `Rscript`、发现的名为 `
 
 Python 只在用户代码内部抛出该信号。在 Cell 中更早到达的信号会等到用户代码开始时抛出，在协议消息写到一半时到达的信号会在该消息写完后立即抛出；空闲的工作进程会忽略它。外部发出的 SIGINT 会报告为 `interrupted=True`，而不会假装它是普通用户异常。R 会将信号映射到其中断条件。在 R 3.5.0 或更新版本中，工作进程只在 Cell 自身的代码运行期间（包括打印其值）接受中断：更早到达的中断会等到这段代码运行时才生效，两个 Cell 之间到达的则被丢弃。被停止的 R Cell 仍会报告运行时间和读取过的文件，其绘图也会保存。如果语言能够干净展开，中断可能保留工作进程及其先前命名空间。
 
-本地工作进程在自己的会话（session）中启动，因此发给守护进程所在进程组的信号不会触及它的 Cell。即使守护进程启动时忽略了 SIGINT，工作进程启动时仍使用默认的 SIGINT 处理。强制终止会结束该工作进程的整个进程组，包括 Cell 在其中启动的程序。
+本地工作进程在单独的操作系统进程会话（session）中启动，因此发给守护进程所在进程组的信号不会触及它的 Cell。即使守护进程启动时忽略了 SIGINT，工作进程启动时仍使用默认的 SIGINT 处理。强制终止会结束该工作进程的整个进程组，包括 Cell 在其中启动的程序。
 
 Web 看门狗会在运行 Cell 前冻结一个 `KernelLease`。超时或取消时，它会：
 

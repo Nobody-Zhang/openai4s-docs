@@ -95,7 +95,7 @@ sudo install -d -m 0700 /var/backups/openai4s
 stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 sudo tar -C /var/lib -cpf "/var/backups/openai4s/data-${stamp}.tar" openai4s
 sudo sha256sum "/var/backups/openai4s/data-${stamp}.tar" \
-  > "/var/backups/openai4s/data-${stamp}.tar.sha256"
+  | sudo tee "/var/backups/openai4s/data-${stamp}.tar.sha256" > /dev/null
 
 sudo systemctl start openai4s
 ```

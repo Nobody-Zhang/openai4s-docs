@@ -33,7 +33,7 @@ owner: OpenAI4S maintainers
 
 仓库内置 SSH recipe 和两个 BYOC provider：
 
-- `byoc:nvidia` 在 Docker 容器中运行 job，有两种 mode。`hosted`（默认）下，job 调用 NVIDIA 的托管服务，需要 `NVIDIA_API_KEY`。`self_hosted` 下，容器本身是运行在本地 GPU 上的 NIM server，job 在它旁边运行；这需要 NVIDIA Container Toolkit、在 `image` 中指定的 NIM 镜像，以及 `NGC_API_KEY`。此类 job 中的 `OPENAI4S_NIM_URL` 是 `http://localhost:8000`，且 job 不会得到 `NVIDIA_API_KEY`。Mode 属于容器，而所有 handle 的 job 共用同一个容器，因此切换到另一种 mode 之前要先关闭 handle。
+- `byoc:nvidia` 在 Docker 容器中运行 job，有两种 mode。`hosted`（默认）下，job 调用 NVIDIA 的托管服务，需要 `NVIDIA_API_KEY`。`self_hosted` 下，容器本身是运行在本地 GPU 上的 NIM server，job 在同一个容器中与它一起运行；这需要 NVIDIA Container Toolkit、在 `image` 中指定的 NIM 镜像，以及 `NGC_API_KEY`。此类 job 中的 `OPENAI4S_NIM_URL` 是 `http://localhost:8000`，且 job 不会得到 `NVIDIA_API_KEY`。Mode 是整个容器的设置，而所有 handle 的 job 共用同一个容器，因此切换到另一种 mode 之前要先关闭 handle。
 - `byoc:modal` 在运维人员自己的 Modal 账户上，于 Modal Sandbox 中运行 job。它需要 daemon 解释器中安装 `modal` Python package，并提供 `MODAL_TOKEN_ID`/`MODAL_TOKEN_SECRET`。**它尚未在真实 Modal 服务上运行过**；其测试在离线状态下针对一个替身 `modal` package 驱动它。
 
 出现在 catalog 中不代表这些外部前置条件可用。`host.compute` 没有 `slurm:` provider；Slurm 批处理调度是团队服务器的另一个 surface（`openai4s cluster`）。
@@ -62,7 +62,7 @@ Approval 覆盖范围小于 SDK surface。`compute_submit` 需要 approval；sta
 
 已结束的 job 恰好处于四种状态之一。`succeeded` 既要求读到的 exit code 为 0，也要求每个声明的 output 都已收取并计算 hash。`failed` 涵盖非零退出、output 无法对上（`termination_reason: outputs_unverified`）、确定没有启动任何工作的提交（`submit_rejected`），以及已经消失且没有留下 exit code 的 job（`no_exit_code`，因此结果未知）。`timed_out` 表示 job 达到了自己的 `timeout_seconds`，或其沙箱已接近寿命终点（`sandbox_deadline`）。`cancelled` 表示取消已得到确认、handle 在 job 运行期间被关闭（`handle_closed`），或为停止同一沙箱中的另一个 job 而销毁了该沙箱（`sandbox_destroyed`）。
 
-`unknown` 表示无法确定结果，而不是 job 失败。Job 保持打开，占用其并发名额，并且可能仍在运行或计费。重新提交前应先与远程核对；盲目重试可能重复已经完成的工作。
+`unknown` 表示无法确定结果，而不是 job 失败。Job 保持打开，也就是仍算未结束：它继续占用并发名额，并且可能仍在运行或计费。重新提交前应先与远程核对；盲目重试可能重复已经完成的工作。
 
 每个 job 在尝试提交之前就记录到 SQLite（`compute_jobs`，以及按序编号的 `compute_job_events` 流），provider receipt 在确认后存储。重启会重新加载仍在运行的 job，它们仍可被轮询、收取和取消；`host.compute.reconcile()` 报告这些 job，`host.compute.job_history(job_id)` 返回事件流。系统不会自动重新提交任何 job。向 `submit_job` 传入 `idempotency_key`，同一逻辑工作的重试会被以 `duplicate_request` 拒绝，而不会变成第二个远程 job。
 
@@ -82,13 +82,13 @@ Harvest 是有界的：返回的 archive 若含路径穿越、绝对路径、链
 
 `timeout_seconds` 是 job 自身的时限。远程通过 `timeout(1)` 或 `gtimeout` 强制执行它；两者都没有的主机会拒绝设有该时限的提交。达到时限的 job 记为 `timed_out`，exit code 为 124；如果只能强行终止，则为 137。未指定时，`byoc:*` job 最多运行 14,400 秒，`ssh:*` job 没有时限。
 
-`provider_params[<id>]` 中的 `timeout` 是沙箱的寿命，属于另一个时钟。最后十分钟留作收取文件：届时仍在运行的 job 会被停止，并以 `sandbox_deadline` 记为 `timed_out`。它需要的是更长的沙箱寿命，而不是更大的 `timeout_seconds`。声明的寿命除这十分钟外，还必须给 job 留出至少一分钟；如果 `timeout_seconds` 更短，则留出这段时间即可。同一沙箱中的下一个 job 只能使用剩余时间。剩余时间不足时，提交会销毁该沙箱并创建新的沙箱；如果旧沙箱中还有 job 尚未收取，则改为以 `reuse_window_exhausted` 拒绝提交。
+`provider_params[<id>]` 中的 `timeout` 是沙箱的寿命，与 `timeout_seconds` 是两项不同的时限。最后十分钟留作收取文件：届时仍在运行的 job 会被停止，并以 `sandbox_deadline` 记为 `timed_out`。这样的 job 需要的是更长的沙箱寿命，而不是更大的 `timeout_seconds`。声明的寿命除这十分钟外，还必须给 job 留出至少一分钟；如果 `timeout_seconds` 更短，则留出这段时间即可。同一沙箱中的下一个 job 只能使用剩余时间。剩余时间不足时，提交会销毁该沙箱并创建新的沙箱；如果旧沙箱中还有 job 尚未收取，则改为以 `reuse_window_exhausted` 拒绝提交。
 
-未声明寿命时，第二个时钟不启用。此时 Modal Sandbox 只存在一小时，结束时会带走尚未收取的文件，因此使用 `byoc:modal` 时务必声明 `timeout`，最长 86,400 秒。
+未声明寿命时，沙箱的这项时限不启用。此时 Modal Sandbox 只存在一小时，尚未收取的文件会随它一起丢失，因此使用 `byoc:modal` 时务必声明 `timeout`，最长 86,400 秒。
 
 ### 刷新、取消与关闭
 
-在有操作联系远程之前，job 的记录一直显示 `running`。在 Cell 中，`job.result()` 会联系远程。在工作台中，行动时间线（Action Timeline）的“远程计算任务”下，该 job 所在行的刷新按钮会这样做：它轮询该 job 一次，若 job 已结束则收取结果。如果主机没有响应，状态保持不变，该行会说明这一点。
+在有操作联系远程之前，job 的记录一直显示 `running`。在 Cell 中，`job.result()` 会联系远程。在工作台中，行动时间线（Action Timeline）的“远程计算任务”下，该 job 所在行的刷新按钮也会联系远程：它轮询该 job 一次，若 job 已结束则收取结果。如果主机没有响应，状态保持不变，该行会说明这一点。
 
 如果主机上既找不到某个 `ssh:*` job 的进程，也没有它的 exit code，该 job 同样保持打开，因为它可能已经完成工作。此时 `job.result()` 返回 `unknown`，记录仍显示 `running`，同时注明结果未知以及 job 文件在主机上的目录；重新提交前请先到那里查看。只有取消或 `close` 才会结束这条记录，并释放它占用的名额。
 
@@ -99,7 +99,7 @@ Harvest 是有界的：返回的 archive 若含路径穿越、绝对路径、链
 
 如果沙箱被停止但内容仍在（例如 Docker 重启后的容器），轮询会返回 `unknown`，其中的 job 保持打开。用 `docker start` 重新启动它并刷新，已经结束的 job 就会被收取。只有取消才会放弃这些 job，并连同其文件一起销毁沙箱。如果记录中尚未注明沙箱已停止，第一次取消只会报告这一点，不会结束任何 job。
 
-如果 provider 不认识某个沙箱，其中的 job 同样保持打开，取消也只会在记录上结束它们。该沙箱可能已被删除；也可能是现在使用的凭据与创建它时不同，或 `docker` 已指向另一个 Docker，这时它可能仍在运行并计费，应换回原来的凭据或那个 Docker，然后刷新。
+如果 provider 不认识某个沙箱，其中的 job 同样保持打开，取消也只会在记录上结束它们。该沙箱可能已被删除；也可能是现在使用的凭据与创建它时不同，或 `docker` 已指向另一个 Docker，这时它可能仍在运行并计费，应换回原来的凭据或原来的 Docker，然后刷新。
 
 工作完成后应关闭每个 handle，但同一沙箱中还有其他 handle 的 job 在运行时不要关闭：关闭会销毁沙箱，仍在其中运行的 job 也随之结束。没有被关闭的沙箱会继续存在，并可能计费：在 Modal 上直到寿命结束，容器则直到有人删除它。子智能体使用自己租用的沙箱，因此必须关闭自己的 handle。
 
@@ -167,7 +167,7 @@ Settings 可以注册一个已存在于 daemon account `~/.ssh/config` 中的 SS
 
 ## Provenance 与结果处理
 
-专用服务可以把 wrapper 提供的 remote environment/provenance JSON block 附加到 producing Cell 的 Artifact environment snapshot。它只写入发起调用的 Cell 所写的文件，不写入其他文件。在后台 Cell 中，或有其他 Cell 同时运行时，只有该 Cell 自己打开或通过 `host` 写入的文件才会得到它。子智能体启动的后台 Cell 的文件不会得到它。缺失或 malformed remote provenance 不会导致失败。应将其视为远程提供的 metadata，而非 attestation。
+专用服务可以把 wrapper 提供的 remote environment/provenance JSON block 附加到 producing Cell 的 Artifact environment snapshot。它只附加到发起调用的 Cell 所写文件的环境快照上，不附加到其他文件的快照上。在后台 Cell 中，或有其他 Cell 同时运行时，只有该 Cell 自己打开或通过 `host` 写入的文件，其快照才会带有它。子智能体启动的后台 Cell 所写的文件不会带有它。缺失或 malformed remote provenance 不会导致失败。应将其视为远程提供的 metadata，而非 attestation。
 
 对于任何远程路径，至少应捕获：
 

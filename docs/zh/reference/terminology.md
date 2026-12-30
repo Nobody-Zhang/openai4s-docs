@@ -31,7 +31,7 @@ owner: OpenAI4S maintainers
 | **环境 generation（Environment generation）** | 数据目录下一份已构建并经过验证的 kernel 环境。`openai4s env apply` 只有在新 generation 通过验证后才指向它，`openai4s env rollback` 可指回较早的 generation。它与 worker generation 无关。 |
 | **Kernel lease** | 指向某一精确 generation 的冻结引用，用于限定作用域的中断、关闭和恢复。 |
 | **Execution ticket** | FIFO 准入记录，将会话、execution ID 和 owner 绑定到唯一活动的科学写入者。 |
-| **Frame** | 持久的 actor 或会话记录。委派出的子代理拥有自己的 `frame_id`。 |
+| **Frame** | 持久的 actor 或会话记录。委派出的子智能体拥有自己的 `frame_id`。 |
 | **Root frame** | 由后代继承的 Web 会话与 Artifact 集合边界。 |
 | **Project** | 会话和部分 project-level 状态的共享分组作用域。项目可以链接一个只读的本地源文件夹；在 team mode 下，它也是成员与可见性的作用域。 |
 | **Team mode** | 可选的多用户模式（`OPENAI4S_TEAM_MODE=1`），为单个 daemon 增加账户、项目成员、可见性与配额。没有 TLS 时，它并不能让 daemon 安全地对外暴露。 |
