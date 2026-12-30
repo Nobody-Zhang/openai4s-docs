@@ -206,6 +206,12 @@ export default defineConfig({
         }
         return fallback(tokens, index, options, env, self);
       };
+      // A table wider than the text column scrolls in its own box. Without
+      // the box the whole page scrolls sideways.
+      const openTable = md.renderer.rules.table_open!;
+      md.renderer.rules.table_open = (...args) =>
+        `<div class="table-scroll">${openTable(...args)}`;
+      md.renderer.rules.table_close = () => "</table></div>\n";
     }
   },
   themeConfig: {

@@ -50,6 +50,16 @@
   width: 100%;
 }
 
+.vp-doc .table-scroll {
+  overflow-x: auto;
+}
+
+/* Long code may break in the descriptions. The first column holds names and
+   routes, which stay whole. */
+.vp-doc td:not(:first-child) code {
+  overflow-wrap: anywhere;
+}
+
 .verification-meta {
   margin-bottom: 18px;
   color: var(--vp-c-text-2);
@@ -112,6 +122,14 @@
   color: #8da2bd;
   border-color: rgba(141, 162, 189, 0.42);
   background: rgba(141, 162, 189, 0.08);
+}
+
+/* On a portrait tablet the five menu entries and the search box are 33px too
+   wide for the bar. */
+@media (min-width: 768px) and (max-width: 820px) {
+  .VPNavBar .VPNavBarMenu .VPNavBarMenuLink {
+    padding-inline: 8px;
+  }
 }
 
 @media (max-width: 720px) {
