@@ -133,6 +133,15 @@
 }
 
 @media (max-width: 720px) {
+  /* A phone has no room for a whole route beside its description. */
+  .vp-doc td:first-child {
+    min-width: 9rem;
+  }
+
+  .vp-doc td:first-child code {
+    overflow-wrap: anywhere;
+  }
+
   .mermaid {
     margin-inline: -12px;
     padding: 14px 10px;
